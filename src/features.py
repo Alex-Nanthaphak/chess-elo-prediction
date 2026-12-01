@@ -1,0 +1,235 @@
+import math
+import chess
+import chess.pgn
+import numpy as np
+import pandas as pd
+
+from src.config import MIN_PLIES
+
+PIECE_VALUES = {
+    chess.PAWN: 1,
+    chess.KNIGHT: 3,
+    chess.BISHOP: 3,
+    chess.ROOK: 5,
+    chess.QUEEN: 9,
+}
+RES_MAP = {"1-0": (1.0, 0.0), "0-1": (0.0, 1.0), "1/2-1/2": (0.5, 0.5)}
+KEY_STD_COLS = ["acpl", "acpl_opening", "accuracy_pct", "blunder_rate", "total_plies", "avg_time_per_move"]
+TERM_CATEGORIES = ["Nulle", "Abandon", "Temps écoulé", "Échec et mat"]
+
+
+def mean_nan(values) -> float:
+    return float(np.mean(values)) if values else np.nan
+
+
+def parse_time_control(tc_str: str):
+    if not tc_str or tc_str == "-" or "/" in tc_str:
+        return np.nan, np.nan, np.nan, "Unknown"
+    try:
+        parts = tc_str.split("+")
+        base_s = int(parts[0])
+        inc_s = int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return np.nan, np.nan, np.nan, "Unknown"
+
+    dur = base_s + 40 * inc_s
+    if dur < 180:
+        cat = "Bullet"
+    elif dur < 480:
+        cat = "Blitz"
+    elif dur < 1500:
+        cat = "Rapide"
+    else:
+        cat = "Classique"
+    return base_s, inc_s, dur, cat
+
+
+def cp_to_win_pct(cp: float) -> float:
+    """Convertit un avantage en centipions en probabilité de victoire [0, 100] (modèle sigmoïde Lichess)."""
+    return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * cp)) - 1.0)
+
+
+def win_loss_to_accuracy(win_loss: float) -> float:
+    """Convertit une perte de chance de gain (win%) en score de précision [0, 100] (modèle Lichess)."""
+    return float(np.clip(103.1668 * math.exp(-0.04354 * win_loss) - 3.1669, 0.0, 100.0))
+
+
+def count_material(board: chess.Board, color: bool) -> int:
+    return sum(len(board.pieces(pt, color)) * v for pt, v in PIECE_VALUES.items())
+
+
+def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_elo: bool = True):
+    """Extrait les variables tabulaires d'une partie pour les Blancs et les Noirs."""
+    h = game.headers
+    if h.get("Variant", "Standard") != "Standard" or h.get("Result") not in RES_MAP:
+        return None
+
+    elos = {chess.WHITE: None, chess.BLACK: None}
+    if require_elo:
+        try:
+            elos = {chess.WHITE: int(h["WhiteElo"]), chess.BLACK: int(h["BlackElo"])}
+        except (KeyError, ValueError):
+            return None
+        rating_diffs = h.get("WhiteRatingDiff", "") + h.get("BlackRatingDiff", "")
+        if "?" in rating_diffs or not all(400 <= e <= 3200 for e in elos.values()):
+            return None
+
+    base_t, inc, _, cat = parse_time_control(h.get("TimeControl", ""))
+    if cat == "Unknown":
+        return None
+
+    board = game.board()
+    stats = {}
+    for c in (chess.WHITE, chess.BLACK):
+        stats[c] = {
+            "cpls": [], "open": [], "mid": [], "end": [],
+            "win": [], "accs": [], "evals": [], "times": [], "open_t": [],
+            "blunders": 0, "mistakes": 0, "inacc": 0, "trouble": 0,
+            "did_castle": 0, "castle_ply": np.nan, "last_clk": float(base_t),
+        }
+
+    prev_eval = 20.0
+    ply = 0
+    eval_count = 0
+
+    for node in game.mainline():
+        move = node.move
+        turn = board.turn
+        s = stats[turn]
+        ply += 1
+
+        if board.is_castling(move):
+            s["did_castle"] = 1
+            s["castle_ply"] = ply
+        board.push(move)
+
+        ev = node.eval()
+        if ev is not None:
+            eval_count += 1
+            curr_eval = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
+            s["evals"].append(curr_eval)
+
+            sign = 1.0 if turn == chess.WHITE else -1.0
+            cpl = max(0.0, sign * (prev_eval - curr_eval))
+            win_loss = max(0.0, cp_to_win_pct(sign * prev_eval) - cp_to_win_pct(sign * curr_eval))
+            s["cpls"].append(cpl)
+            s["win"].append(win_loss)
+            s["accs"].append(win_loss_to_accuracy(win_loss))
+
+            if ply <= 20:
+                s["open"].append(cpl)
+            elif ply <= 60:
+                s["mid"].append(cpl)
+            else:
+                s["end"].append(cpl)
+
+            if cpl >= 200:
+                s["blunders"] += 1
+            elif cpl >= 100:
+                s["mistakes"] += 1
+            elif cpl >= 50:
+                s["inacc"] += 1
+            prev_eval = curr_eval
+
+        clk = node.clock()
+        if clk is not None:
+            if ply > 2:
+                spent = max(0.0, s["last_clk"] - clk + inc)
+                s["times"].append(spent)
+                if ply <= 20:
+                    s["open_t"].append(spent)
+            s["trouble"] += clk < min(10.0, 0.1 * base_t)
+            s["last_clk"] = clk
+
+    if ply < MIN_PLIES or eval_count < ply * 0.7:
+        return None
+
+    raw_term = h.get("Termination", "").lower()
+    is_time_forfeit = any(k in raw_term for k in ("time forfeit", "on time", "au temps", "temps écoulé"))
+    if is_time_forfeit:
+        term = "Temps écoulé"
+    elif board.is_checkmate():
+        term = "Échec et mat"
+    elif h["Result"] == "1/2-1/2":
+        term = "Nulle"
+    else:
+        term = "Abandon"
+
+    mat = {c: count_material(board, c) for c in (chess.WHITE, chess.BLACK)}
+
+    rows = []
+    for c in (chess.WHITE, chess.BLACK):
+        s = stats[c]
+        n_m = max(1, (ply + int(c)) // 2)
+        n_e = max(1, len(s["cpls"]))
+        rows.append({
+            "game_id": game_id,
+            "color": "Blancs" if c == chess.WHITE else "Noirs",
+            "player_name": h.get("White" if c else "Black", "Unknown"),
+            "target_elo": elos[c],
+            "base_time": base_t,
+            "increment": inc,
+            "time_category": cat,
+            "result_score": RES_MAP[h["Result"]][0 if c else 1],
+            "termination_type": term,
+            "eco_code": h.get("ECO", "Unknown"),
+            "total_plies": ply,
+            "mat_end_diff": mat[c] - mat[not c],
+            "did_castle": s["did_castle"],
+            "castle_ply": s["castle_ply"],
+            "acpl": mean_nan(s["cpls"]),
+            "acpl_opening": mean_nan(s["open"]),
+            "acpl_middlegame": mean_nan(s["mid"]),
+            "acpl_endgame": mean_nan(s["end"]),
+            "avg_win_pct_loss": mean_nan(s["win"]),
+            "accuracy_pct": mean_nan(s["accs"]),
+            "blunder_rate": s["blunders"] / n_e,
+            "mistake_rate": s["mistakes"] / n_e,
+            "inaccuracy_rate": s["inacc"] / n_e,
+            "eval_volatility": float(np.std(s["evals"])) if len(s["evals"]) > 1 else np.nan,
+            "avg_time_per_move": mean_nan(s["times"]),
+            "std_time_per_move": float(np.std(s["times"])) if s["times"] else np.nan,
+            "opening_time_avg": mean_nan(s["open_t"]),
+            "time_trouble_rate": (s["trouble"] / n_m) if s["times"] else np.nan,
+            "final_clock_ratio": (s["last_clk"] / base_t) if s["times"] and base_t > 0 else np.nan,
+        })
+    return rows
+
+
+def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = True) -> pd.DataFrame:
+    """Agrège les statistiques de plusieurs parties par profil (player_name, time_category)."""
+    num_cols = [
+        "base_time", "increment", "result_score", "total_plies", "mat_end_diff",
+        "did_castle", "castle_ply", "acpl", "acpl_opening", "acpl_middlegame",
+        "acpl_endgame", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
+        "mistake_rate", "inaccuracy_rate", "eval_volatility", "avg_time_per_move",
+        "std_time_per_move", "opening_time_avg", "time_trouble_rate", "final_clock_ratio",
+    ]
+    num_cols = [c for c in num_cols if c in df_games.columns]
+    std_cols = [c for c in KEY_STD_COLS if c in df_games.columns]
+
+    grp = df_games.groupby(["player_name", "time_category"], sort=False)
+
+    agg_df = grp[num_cols].mean().add_suffix("_mean")
+    agg_df["acpl_median"] = grp["acpl"].median()
+    agg_df = agg_df.join(grp[std_cols].std().add_suffix("_std"))
+
+    term_rates = (
+        pd.crosstab(
+            [df_games["player_name"], df_games["time_category"]],
+            df_games["termination_type"],
+            normalize="index",
+        )
+        .reindex(columns=TERM_CATEGORIES, fill_value=0.0)
+        .add_prefix("term_rate_")
+    )
+    agg_df = agg_df.join(term_rates)
+
+    agg_df["n_games"] = grp.size()
+    agg_df["top_eco_code"] = grp["eco_code"].agg(lambda s: s.mode().iloc[0] if not s.mode().empty else "Unknown")
+    agg_df["eco_diversity"] = grp["eco_code"].nunique() / agg_df["n_games"]
+
+    if include_target and "target_elo" in df_games.columns:
+        agg_df["target_elo"] = grp["target_elo"].mean()
+
+    return agg_df.reset_index()
