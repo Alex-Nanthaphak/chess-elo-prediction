@@ -1,0 +1,171 @@
+import argparse
+import io
+import os
+from pathlib import Path
+
+import chess.engine
+import chess.pgn
+import joblib
+import numpy as np
+import pandas as pd
+from tqdm import tqdm
+
+from src.config import CADENCE_ORDER, MIN_PLIES, MODEL_PATH, RESULT_LABELS, STOCKFISH_PATH
+from src.features import RES_MAP, aggregate_player_profiles, extract_features_from_game, parse_time_control
+
+
+def annotate_with_stockfish(game: chess.pgn.Game, engine, time_limit: float = 0.05) -> chess.pgn.Game:
+    board = game.board()
+    for node in game.mainline():
+        board.push(node.move)
+        if node.eval() is None and not board.is_game_over():
+            info = engine.analyse(board, chess.engine.Limit(time=time_limit))
+            if "score" in info:
+                node.set_eval(info["score"])
+    return game
+
+
+def predict_elo_from_pgn(
+    pgn_source: str | Path,
+    model_path: Path | str = MODEL_PATH,
+    stockfish_path: str | None = None,
+    time_limit: float = 0.05,
+    pipeline=None,
+    progress_callback=None,
+    show_progress: bool = False,
+) -> dict:
+    """Extrait les parties d'un PGN, agrège chaque profil (joueur, cadence) et prédit son Elo."""
+    if isinstance(pgn_source, Path) or (isinstance(pgn_source, str) and os.path.isfile(pgn_source)):
+        with open(pgn_source, encoding="utf-8") as f:
+            pgn_text = f.read()
+    else:
+        pgn_text = pgn_source
+
+    if pipeline is None:
+        pipeline = joblib.load(model_path)
+    feature_cols = list(pipeline.feature_names_in_)
+    sf_path = STOCKFISH_PATH if stockfish_path is None else stockfish_path
+
+    stream = io.StringIO(pgn_text)
+    games = []
+    while True:
+        g = chess.pgn.read_game(stream)
+        if g is None:
+            break
+        games.append(g)
+
+    if not games:
+        raise ValueError("Aucune partie trouvée dans le PGN.")
+
+    all_rows = []
+    tc_labels = []
+    engine = None
+    total = len(games)
+    skipped_count = 0
+
+    iterator = tqdm(games, desc="Analyse des parties") if show_progress else games
+
+    try:
+        for idx, game in enumerate(iterator, 1):
+            h = game.headers
+            nodes = list(game.mainline())
+
+            if (
+                len(nodes) < MIN_PLIES
+                or h.get("Variant", "Standard") != "Standard"
+                or h.get("Result") not in RES_MAP
+                or parse_time_control(h.get("TimeControl", ""))[3] == "Unknown"
+            ):
+                skipped_count += 1
+                if progress_callback:
+                    progress_callback(idx, total, skipped_count)
+                continue
+
+            if any(n.eval() is None for n in nodes[:-1]):
+                if not sf_path or not os.path.exists(sf_path):
+                    raise ValueError(f"Partie #{idx} sans évaluations [%eval] : chemin Stockfish invalide.")
+                if engine is None:
+                    engine = chess.engine.SimpleEngine.popen_uci(sf_path)
+                game = annotate_with_stockfish(game, engine=engine, time_limit=time_limit)
+
+            rows = extract_features_from_game(game, game_id=idx, require_elo=False)
+            if not rows:
+                skipped_count += 1
+                if progress_callback:
+                    progress_callback(idx, total, skipped_count)
+                continue
+
+            all_rows.extend(rows)
+            tc_labels.extend([h.get("TimeControl", "?")] * 2)
+            if progress_callback:
+                progress_callback(idx, total, skipped_count)
+    finally:
+        if engine is not None:
+            engine.quit()
+
+    if not all_rows:
+        raise ValueError("Aucune partie valide trouvée dans le PGN.")
+
+    df_games = pd.DataFrame(all_rows)
+    df_profiles = aggregate_player_profiles(df_games, include_target=False)
+    df_profiles["Elo prédit"] = np.round(pipeline.predict(df_profiles[feature_cols])).astype(int)
+
+    games_summary = pd.DataFrame({
+        "Partie": df_games["game_id"],
+        "Cadence": [f"{cat} ({tc})" for cat, tc in zip(df_games["time_category"], tc_labels)],
+        "Camp": df_games["color"],
+        "Joueur": df_games["player_name"],
+        "Résultat": df_games["result_score"].map(RESULT_LABELS),
+        "Précision (%)": df_games["accuracy_pct"].round(1),
+        "ACPL": df_games["acpl"].round(1),
+    })
+
+    profiles_summary = df_profiles[[
+        "time_category", "player_name", "Elo prédit", "n_games", "accuracy_pct_mean", "acpl_mean"
+    ]].rename(columns={
+        "time_category": "Cadence",
+        "player_name": "Joueur",
+        "n_games": "Parties",
+        "accuracy_pct_mean": "Précision moy. (%)",
+        "acpl_mean": "ACPL moyen",
+    })
+
+    return {
+        "games_summary": games_summary,
+        "profiles_summary": profiles_summary,
+        "df_games": df_games,
+        "df_profiles": df_profiles,
+        "n_analyzed": len(all_rows) // 2,
+        "n_skipped": skipped_count,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Prédit le classement Elo à partir d'un fichier PGN.")
+    parser.add_argument("pgn_file", help="Chemin vers le fichier .pgn à analyser")
+    parser.add_argument("--model", default=str(MODEL_PATH), help="Chemin vers le modèle .joblib")
+    parser.add_argument("--stockfish", default=None, help="Chemin vers l'exécutable Stockfish")
+    parser.add_argument("--time-limit", type=float, default=0.05, help="Temps Stockfish par coup en secondes")
+    args = parser.parse_args()
+
+    res = predict_elo_from_pgn(
+        args.pgn_file,
+        model_path=args.model,
+        stockfish_path=args.stockfish,
+        time_limit=args.time_limit,
+        show_progress=True,
+    )
+
+    n_ok, n_skip = res["n_analyzed"], res["n_skipped"]
+    print(f"\n{n_ok} {'partie analysée' if n_ok <= 1 else 'parties analysées'}.")
+    if n_skip > 0:
+        print(f"{n_skip} {'partie ignorée' if n_skip == 1 else 'parties ignorées'} (moins de 10 coups, variante non standard ou cadence non reconnue).")
+
+    profiles = res["profiles_summary"]
+    for cat in CADENCE_ORDER:
+        sub = profiles[profiles["Cadence"] == cat]
+        if sub.empty:
+            continue
+        sub = sub.drop(columns=["Cadence"]).sort_values(["Elo prédit", "Parties"], ascending=[False, False])
+        print(f"\n--- {cat} ---")
+        print(sub.to_string(index=False, float_format=lambda x: f"{x:.1f}"))
