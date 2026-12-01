@@ -1,0 +1,230 @@
+import argparse
+from pathlib import Path
+
+import joblib
+import lightgbm as lgb
+import numpy as np
+import optuna
+import pandas as pd
+import xgboost as xgb
+from catboost import CatBoostRegressor
+from sklearn.base import clone
+from sklearn.compose import ColumnTransformer
+from sklearn.dummy import DummyRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
+from sklearn.model_selection import KFold, GroupKFold, GroupShuffleSplit, cross_val_score, cross_validate
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler, TargetEncoder
+
+from src.config import (
+    CADENCE_ORDER,
+    DATASET_PATH,
+    HIGH_CARD_CAT,
+    LOW_CARD_CAT,
+    META_COLS,
+    MODEL_PATH,
+    SEED,
+)
+from src.data_loader import load_or_collect_dataset
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+
+def split_dataset(df: pd.DataFrame, test_size: float = 0.2, seed: int = SEED):
+    feature_cols = [c for c in df.columns if c not in META_COLS]
+    X = df[feature_cols]
+    y = df["target_elo"].values
+    groups = df["player_name"].values
+
+    train_idx, test_idx = next(GroupShuffleSplit(test_size=test_size, random_state=seed).split(X, y, groups))
+
+    return (
+        X.iloc[train_idx],
+        X.iloc[test_idx],
+        y[train_idx],
+        y[test_idx],
+        groups[train_idx],
+        feature_cols,
+    )
+
+
+def build_preprocessor(feature_cols: list[str], scale: bool = False, seed: int = SEED) -> ColumnTransformer:
+    num_cols = [c for c in feature_cols if c not in LOW_CARD_CAT + HIGH_CARD_CAT]
+    if scale:
+        num_pipe = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
+    else:
+        num_pipe = SimpleImputer(strategy="median")
+
+    return ColumnTransformer([
+        ("num", num_pipe, num_cols),
+        (
+            "cat_low",
+            make_pipeline(SimpleImputer(strategy="most_frequent"), OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+            LOW_CARD_CAT,
+        ),
+        (
+            "cat_high",
+            make_pipeline(SimpleImputer(strategy="most_frequent"), TargetEncoder(target_type="continuous",cv=KFold(n_splits=5, 
+                shuffle=True, random_state=seed),
+)),
+            HIGH_CARD_CAT,
+        ),
+    ])
+
+
+def compare_models_cv(X_train, y_train, groups_train, feature_cols: list[str], seed: int = SEED) -> pd.DataFrame:
+    cv = GroupKFold(n_splits=5)
+    models = {
+        "Baseline": (DummyRegressor(strategy="mean"), False),
+        "Ridge": (Ridge(alpha=10.0, random_state=seed), True),
+        "LightGBM": (lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1), False),
+        "XGBoost": (xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1), False),
+        "CatBoost": (CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0), False),
+    }
+
+    results = []
+    for name, (est, scale) in models.items():
+        pipe = Pipeline([("prep", build_preprocessor(feature_cols, scale=scale, seed=seed)), ("model", est)])
+        sc = cross_validate(pipe, X_train, y_train, cv=cv, groups=groups_train,
+            scoring=("neg_mean_absolute_error", "neg_root_mean_squared_error", "r2"))
+        results.append({
+            "Modèle": name,
+            "MAE (CV)": -sc["test_neg_mean_absolute_error"].mean(),
+            "RMSE (CV)": -sc["test_neg_root_mean_squared_error"].mean(),
+            "R² (CV)": sc["test_r2"].mean(),
+        })
+
+    return pd.DataFrame(results).sort_values("MAE (CV)").reset_index(drop=True)
+
+
+def optimize_catboost(
+    X_train,
+    y_train,
+    groups_train,
+    feature_cols: list[str],
+    n_trials: int = 25,
+    seed: int = SEED,
+    show_progress_bar: bool = True,
+):
+    cv = GroupKFold(n_splits=5)
+
+    def objective(trial):
+        params = {
+            "iterations": trial.suggest_int("iterations", 400, 1400),
+            "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
+            "depth": trial.suggest_int("depth", 4, 8),
+            "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1.0, 15.0, log=True),
+            "random_strength": trial.suggest_float("random_strength", 0.1, 5.0, log=True),
+            "bagging_temperature": trial.suggest_float("bagging_temperature", 0.0, 1.0),
+            "random_seed": seed,
+            "verbose": 0,
+            "thread_count": -1,
+        }
+        pipe = Pipeline([("prep", build_preprocessor(feature_cols, seed=seed)), ("model", CatBoostRegressor(**params))])
+        return -cross_val_score(pipe, X_train, y_train, cv=cv, groups=groups_train, scoring="neg_mean_absolute_error").mean()
+
+    study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed))
+    study.optimize(objective, n_trials=n_trials, show_progress_bar=show_progress_bar)
+    return study
+
+
+def evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols: list[str], best_params: dict, seed: int = SEED):
+    baseline = DummyRegressor(strategy="mean").fit(X_train, y_train)
+    y_pred_base = baseline.predict(X_test)
+
+    best_pipeline = Pipeline([
+        ("prep", build_preprocessor(feature_cols, seed=seed)),
+        ("model", CatBoostRegressor(**best_params, random_seed=seed, verbose=0, thread_count=-1)),
+    ]).fit(X_train, y_train)
+
+    y_pred = best_pipeline.predict(X_test)
+
+    metrics_df = pd.DataFrame({
+        "Modèle": ["CatBoost (Optimisé)", "Baseline"],
+        "MAE": [mean_absolute_error(y_test, y_pred), mean_absolute_error(y_test, y_pred_base)],
+        "RMSE": [root_mean_squared_error(y_test, y_pred), root_mean_squared_error(y_test, y_pred_base)],
+        "R²": [r2_score(y_test, y_pred), r2_score(y_test, y_pred_base)],
+    })
+
+    eval_df = X_test.assign(
+        time_category=pd.Categorical(X_test["time_category"], categories=CADENCE_ORDER, ordered=True),
+        real_elo=y_test,
+        pred_elo=y_pred,
+        error=y_pred - y_test,
+        abs_error=np.abs(y_pred - y_test),
+        elo_band=pd.cut(
+            y_test,
+            [0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 3500],
+            labels=["<1000", "1000-1200", "1200-1400", "1400-1600", "1600-1800", "1800-2000", "2000-2200", "2200+"],
+        ),
+    )
+    return best_pipeline, metrics_df, eval_df
+
+def print_error_breakdowns(eval_df: pd.DataFrame) -> None:
+    mae_cadence = (
+        eval_df.groupby("time_category", observed=True)
+        .agg(Profils=("abs_error", "size"), MAE=("abs_error", "mean"))
+        .reset_index()
+        .rename(columns={"time_category": "Cadence", "MAE": "MAE (Elo)"})
+    )
+
+    mae_elo = (
+        eval_df.groupby("elo_band", observed=True)
+        .agg(Profils=("abs_error", "size"), MAE=("abs_error", "mean"))
+        .reset_index()
+        .rename(columns={"elo_band": "Tranche Elo", "MAE": "MAE (Elo)"})
+    )
+
+    print("\nMAE CatBoost par cadence (jeu de test) :")
+    print(mae_cadence.to_string(index=False, float_format=lambda x: f"{x:.1f}"))
+
+    print("\nMAE CatBoost par tranche d'Elo (jeu de test) :")
+    print(mae_elo.to_string(index=False, float_format=lambda x: f"{x:.1f}"))
+
+
+def train_and_save_final_model(
+    df: pd.DataFrame,
+    best_pipeline: Pipeline,
+    feature_cols: list[str],
+    model_path: Path | str = MODEL_PATH,
+) -> Pipeline:
+    final_pipeline = clone(best_pipeline).fit(df[feature_cols], df["target_elo"].values)
+    model_path = Path(model_path)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(final_pipeline, model_path)
+    return final_pipeline
+
+
+def main(n_trials: int = 25, skip_cv: bool = False):
+    np.random.seed(SEED)
+    df = load_or_collect_dataset(DATASET_PATH)
+    X_train, X_test, y_train, y_test, groups_train, feature_cols = split_dataset(df)
+
+    print(f"Dataset chargé : {len(df)} profils ({len(X_train)} train / {len(X_test)} test)")
+
+    if not skip_cv:
+        cv_df = compare_models_cv(X_train, y_train, groups_train, feature_cols)
+        print("\nComparaison des modèles (CV 5 folds) :")
+        print(cv_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+
+    study = optimize_catboost(X_train, y_train, groups_train, feature_cols, n_trials=n_trials)
+    print(f"\nMeilleur MAE Optuna (CV) : {study.best_value:.1f} Elo")
+    print("Meilleurs hyperparamètres :", study.best_params)
+
+    best_pipeline, metrics_df, eval_df = evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols, study.best_params)
+    print("\nPerformances sur le jeu de test :")
+    print(metrics_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+    print_error_breakdowns(eval_df)
+
+    train_and_save_final_model(df, best_pipeline, feature_cols, MODEL_PATH)
+    print(f"\nModèle final sauvegardé dans : {MODEL_PATH}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Entraînement du modèle de prédiction Elo Lichess.")
+    parser.add_argument("--n-trials", type=int, default=25, help="Nombre d'essais Optuna (défaut : 25)")
+    parser.add_argument("--skip-cv", action="store_true", help="Ignore la comparaison CV des 5 modèles")
+    args = parser.parse_args()
+    main(n_trials=args.n_trials, skip_cv=args.skip_cv)
