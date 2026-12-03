@@ -3,9 +3,12 @@ import os
 
 import joblib
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import shap
 import streamlit as st
+import requests
+from urllib.parse import quote
 
 from src.config import CADENCE_ORDER, MODEL_PATH, STOCKFISH_PATH
 from src.predict import predict_elo_from_pgn
@@ -29,6 +32,62 @@ STOCKFISH_BIN = (
     STOCKFISH_PATH
     or ("/usr/games/stockfish" if os.path.exists("/usr/games/stockfish") else None)
 )
+
+def fetch_lichess_pgn(username: str, max_games: int = 10) -> str:
+    clean_user = username.strip()
+    url = f"https://lichess.org/api/games/user/{quote(clean_user)}"
+    resp = requests.get(
+        url,
+        params={
+            "max": max_games,
+            "evals": "true",
+            "clocks": "true",
+            "opening": "true",
+            "perfType": "bullet,blitz,rapid,classical",
+        },
+        headers={
+            "Accept": "application/x-chess-pgn",
+            "User-Agent": "ChessEloPredictor (Streamlit portfolio app)",
+        },
+        timeout=30,
+    )
+    if resp.status_code == 404:
+        raise ValueError(f"Joueur Lichess introuvable : {clean_user}")
+    if resp.status_code == 429:
+        raise ValueError("Trop de requêtes vers Lichess. Patientez quelques secondes avant de réessayer.")
+    resp.raise_for_status()
+
+    resp.encoding = "utf-8"
+    pgn_text = resp.text.strip()
+    if not pgn_text:
+        raise ValueError(f"Aucune partie standard (Bullet/Blitz/Rapide/Classique) trouvée pour {clean_user}.")
+    return pgn_text
+
+
+def fetch_chesscom_pgn(username: str, max_games: int = 10) -> str:
+    headers = {"User-Agent": "ChessEloPredictor (Streamlit portfolio app)"}
+    arch_resp = requests.get(
+        f"https://api.chess.com/pub/player/{username.strip().lower()}/games/archives",
+        headers=headers,
+        timeout=15,
+    )
+    if arch_resp.status_code == 404:
+        raise ValueError(f"Joueur Chess.com introuvable : {username}")
+    arch_resp.raise_for_status()
+
+    archives = arch_resp.json().get("archives", [])
+    pgns = []
+    for archive_url in reversed(archives):
+        games = requests.get(archive_url, headers=headers, timeout=15).json().get("games", [])
+        for g in reversed(games):
+            if g.get("rules") == "chess" and g.get("pgn"):
+                pgns.append(g["pgn"])
+                if len(pgns) >= max_games:
+                    return "\n\n".join(pgns)
+
+    if not pgns:
+        raise ValueError("Aucune partie standard récente trouvée pour ce compte Chess.com.")
+    return "\n\n".join(pgns)
 
 def _update_progress(idx: int, total: int, n_skip: int):
     skip_label = f"{n_skip} {'partie ignorée' if n_skip <= 1 else 'parties ignorées'}"
@@ -56,15 +115,55 @@ def _sync_from_profil():
 def _sync_from_shap():
     st.session_state["sel_profil"] = st.session_state["sel_shap"]
 
+def estimate_reliability(row_sel: pd.Series) -> tuple[str, int, str]:
+    n_g = int(row_sel["n_games"])
+    has_clock = pd.notna(row_sel.get("avg_time_per_move_mean"))
+    clock_penalty = 0 if has_clock else 20
+
+    if n_g >= 5 and has_clock:
+        return "Fiabilité élevée (≥ 5 parties)", 150, "#81B64C"
+    if n_g >= 5 and not has_clock:
+        return "Fiabilité modérée (sans pendules)", 150 + clock_penalty, "#E6B800"
+    if n_g >= 2:
+        suffix = "2 à 4 parties" if has_clock else "sans pendules"
+        return f"Fiabilité modérée ({suffix})", 200 + clock_penalty, "#E6B800"
+    return "Fiabilité faible (1 partie)", 250 + clock_penalty, "#E67E22"
+
+
 def render_profile_metrics(row_sel: pd.Series):
     n_g = int(row_sel["n_games"])
     games_lbl = "1 partie" if n_g == 1 else f"{n_g} parties"
-    st.subheader(f"{row_sel['player_name']}\u00A0 | \u00A0{row_sel['time_category']} ({games_lbl})")
+    rel_label, margin, rel_color = estimate_reliability(row_sel)
+    elo = int(row_sel["Elo prédit"])
+
+    st.markdown(
+        f"""
+        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+                    gap:10px; margin:6px 0 12px 0;">
+            <h3 style="margin:0; padding:0;">
+                {row_sel['player_name']}\u00A0|\u00A0{row_sel['time_category']} ({games_lbl})
+            </h3>
+            <span style="font-size:0.84rem; color:{rel_color}; font-weight:600;
+                         background:rgba(255,255,255,0.04); border:1px solid {rel_color}55;
+                         border-radius:999px; padding:4px 12px;">
+                ● {rel_label} (± {margin} Elo)
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     m1, m2, m3 = st.columns(3)
-    m1.metric("Elo prédit", f"{int(row_sel['Elo prédit'])}")
-    m2.metric("Précision moyenne", f"{row_sel['accuracy_pct_mean']:.1f} %")
-    m3.metric("ACPL moyen", f"{row_sel['acpl_mean']:.1f}")
+    with m1.container(border=True):
+        st.metric(
+            "Elo prédit",
+            f"{elo}",
+            help=f"Fourchette indicative : {elo - margin} – {elo + margin} Elo.",
+        )
+    with m2.container(border=True):
+        st.metric("Précision moyenne", f"{row_sel['accuracy_pct_mean']:.1f} %")
+    with m3.container(border=True):
+        st.metric("ACPL moyen", f"{row_sel['acpl_mean']:.1f}")
 
 CHART_BG = "#1A1D24"
 TEXT_COLOR = "#E0E0E0"
@@ -101,26 +200,6 @@ def style_dark_ax(ax, hide_y_axis: bool = False):
         ax.yaxis.label.set_color(TEXT_COLOR)
         ax.tick_params(axis="y", colors=TEXT_COLOR)
 
-def style_dark_shap(fig):
-    for ax in fig.axes:
-        for spine in ax.spines.values():
-            spine.set_color(MUTED_COLOR)
-
-        ax.tick_params(colors=TEXT_COLOR)
-        ax.xaxis.label.set_color(TEXT_COLOR)
-        ax.yaxis.label.set_color(TEXT_COLOR)
-
-        for txt in ax.texts:
-            r, g, b, _ = plt.matplotlib.colors.to_rgba(txt.get_color())
- 
-            if max(r, g, b) < 0.65 and abs(r - b) < 0.15:
-                txt.set_color(TEXT_COLOR)
-
-        for lbl in ax.get_xticklabels() + ax.get_yticklabels():
-            r, g, b, _ = plt.matplotlib.colors.to_rgba(lbl.get_color())
-            if max(r, g, b) < 0.65:
-                lbl.set_color(TEXT_COLOR if max(r, g, b) < 0.2 else "#9CA3AF")
-
 def format_shap_value(fmt: str, val: float) -> str:
     if fmt == "bool":
         return "Oui" if val >= 0.5 else "Non"
@@ -128,6 +207,82 @@ def format_shap_value(fmt: str, val: float) -> str:
         return f"{val * 100:.1f} pts"
     text = fmt.format(val)
     return text.replace("%", " %") if fmt.endswith("%}") else text
+
+def plot_shap_waterfall(
+    shap_values: np.ndarray,
+    base_value: float,
+    feature_names: list[str],
+    display_vals: list[str],
+    max_display: int = 10,
+):
+    n_feat = len(shap_values)
+    order = np.argsort(np.abs(shap_values))[::-1]
+    has_other = n_feat > max_display
+
+    if has_other:
+        top_idx = order[: max_display - 1]
+        rest_idx = order[max_display - 1 :]
+        vals = [float(shap_values[i]) for i in reversed(top_idx)]
+        labels = [f"{feature_names[i]} ({display_vals[i]})" for i in reversed(top_idx)]
+        vals.insert(0, float(shap_values[rest_idx].sum()))
+        labels.insert(0, f"{len(rest_idx)} autres facteurs")
+    else:
+        vals = [float(shap_values[i]) for i in reversed(order)]
+        labels = [f"{feature_names[i]} ({display_vals[i]})" for i in reversed(order)]
+
+    starts, cur = [], base_value
+    for v in vals:
+        starts.append(cur)
+        cur += v
+    pred_value = cur
+
+    fig, ax = plt.subplots(figsize=(8.2, 4.8))
+    y_pos = np.arange(len(vals))
+    colors = ["#FF0051" if v >= 0 else "#008BFB" for v in vals]
+
+    ax.barh(y_pos, vals, left=starts, height=0.62, color=colors, edgecolor="none", zorder=3)
+
+    for i in range(len(vals) - 1):
+        x_conn = starts[i] + vals[i]
+        ax.plot([x_conn, x_conn], [y_pos[i] + 0.31, y_pos[i + 1] - 0.31],
+                color=MUTED_COLOR, linestyle=":", linewidth=1.0, zorder=2)
+
+    ax.axvline(base_value, color=MUTED_COLOR, linestyle="--", linewidth=1.0, zorder=1)
+    ax.axvline(pred_value, color=TEXT_COLOR, linestyle="--", linewidth=1.0, alpha=0.6, zorder=1)
+
+    all_x = starts + [s + v for s, v in zip(starts, vals)] + [base_value, pred_value]
+    span = max(max(all_x) - min(all_x), 60.0)
+    ax.set_xlim(min(all_x) - span * 0.16, max(all_x) + span * 0.16)
+    ax.set_ylim(-1.05, len(vals) + 0.15)
+
+    for y, s, v in zip(y_pos, starts, vals):
+        txt = f"{v:+.0f}"
+        if abs(v) >= span * 0.09:
+            ax.text(s + v / 2, y, txt, ha="center", va="center",
+                    color="#FFFFFF", fontsize=9.5, fontweight="bold", zorder=4)
+        else:
+            offset = span * 0.015 if v >= 0 else -span * 0.015
+            ax.text(s + v + offset, y, txt, ha="left" if v >= 0 else "right", va="center",
+                    color="#FF4B7D" if v >= 0 else "#4DA6FF", fontsize=9.5, fontweight="bold", zorder=4)
+
+    ax.text(base_value, -0.72, f"E[f(X)] = {round(base_value)}",
+            ha="center", va="center", color=MUTED_COLOR, fontsize=10, fontweight="bold")
+    ax.text(pred_value, len(vals) - 0.45, f"f(x) = {round(pred_value)}",
+            ha="center", va="bottom", color=TEXT_COLOR, fontsize=10.5, fontweight="bold")
+
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(labels, fontsize=10, color=TEXT_COLOR)
+    if has_other:
+        ax.get_yticklabels()[0].set_color(MUTED_COLOR)
+
+    ax.tick_params(axis="x", colors=MUTED_COLOR, labelsize=9)
+    ax.tick_params(axis="y", length=0)
+    for spine in ("top", "right", "left"):
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color(MUTED_COLOR)
+    ax.grid(axis="x", color=MUTED_COLOR, alpha=0.15, zorder=0)
+    plt.tight_layout()
+    return fig
 
 SHAP_CONFIG = {
     "accuracy_pct_mean":      ("Précision moyenne", "{:.1f} %"),
@@ -181,25 +336,13 @@ def load_pipeline_and_explainer():
 pipeline, shap_explainer = load_pipeline_and_explainer()
 feature_cols = list(pipeline.feature_names_in_)
 
-st.markdown(
-    """
-    <style>
-    
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
 
 # Interface Streamlit
-theme = st.context.theme.type
-is_dark = (theme == "dark")
-piece = "♘" if theme == "dark" else "♞"
-st.title(f"{piece} Prédiction du classement Elo aux échecs")
+st.title("♘ Prédiction du classement Elo aux échecs")
 
 st.markdown(
     "Modèle CatBoost entraîné sur 120 000 parties, couplé au moteur Stockfish pour évaluer chaque coup.   \n"
-    "Compatible Lichess et Chess.com (résultats exprimés en équivalent Elo Lichess)."
+    "Compatible Lichess, Chess.com et toute partie en ligne ou sur échiquier au format PGN (résultats en équivalent Elo Lichess)."
 )
 st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un même joueur dans la même cadence.")
 
@@ -239,7 +382,7 @@ with st.sidebar:
     st.header("Lexique")
     st.caption(
         "**Précision** : score (0 à 100 %) évaluant la qualité globale des coups ([**formule Lichess**](https://lichess.org/page/accuracy)).  \n\n"
-        "**ACPL** : perte moyenne en centipions par rapport au meilleur coup (100 cp = 1 pion ; plus bas = meilleur).  \n\n"
+        "**ACPL** : perte moyenne par rapport au coup optimal, mesurée en centipions (100 cp = valeur d'un pion ; plus bas = meilleur).  \n\n"
         "**Zeitnot** : proportion de coups joués avec très peu de temps restant (< 10 s ou < 10 % du temps initial)."
     )
 
@@ -250,8 +393,18 @@ run_id = st.session_state.get("run_id", 0)
 expander_label = "Importer ou coller des parties PGN" + ("\u200b" * run_id)
 
 with st.expander(expander_label, expanded=not has_results):
-    tab_upload, tab_paste = st.tabs(["Importer des fichiers", "Coller un texte PGN"])
+    tab_api, tab_upload, tab_paste = st.tabs(
+        ["Importer via un pseudo", "Importer des fichiers", "Coller un texte PGN"]
+    )
     pgn_input = ""
+
+    with tab_api:
+        c1, c2, c3 = st.columns([1.2, 2, 1.3])
+        platform = c1.selectbox("Plateforme", ["Lichess", "Chess.com"])
+        api_user = c2.text_input("Nom d'utilisateur", placeholder="ex. DrNykterstein")
+        api_max = c3.number_input("Dernières parties", min_value=1, max_value=20, value=5)
+        st.caption("Appuyez sur **Entrée** après avoir saisi le pseudo pour activer le bouton de prédiction.")
+
     with tab_upload:
         uploaded_files = st.file_uploader(
             "Choisissez un ou plusieurs fichiers (.pgn, .txt)",
@@ -262,24 +415,46 @@ with st.expander(expander_label, expanded=not has_results):
             pgn_input = "\n\n".join(
                 f.getvalue().decode("utf-8", errors="replace") for f in uploaded_files
             )
+
     with tab_paste:
         pasted = st.text_area("Collez le contenu PGN ici", height=180)
+        st.caption("Cliquez en dehors de la zone (ou appuyez sur **Ctrl + Entrée**) pour activer le bouton de prédiction.")
         if pasted.strip():
             pgn_input = pasted
 
+    has_input = bool(pgn_input.strip() or api_user.strip())
     col_run, col_demo = st.columns([2, 1])
     with col_run:
-        run_clicked = st.button("Prédire le classement Elo", type="primary", use_container_width=True, disabled=not pgn_input.strip())
+        run_clicked = st.button(
+            "Prédire le classement Elo",
+            type="primary",
+            use_container_width=True,
+            disabled=not has_input,
+        )
     with col_demo:
-        demo_clicked = st.button("Tester avec un exemple", icon=":material/auto_awesome:", use_container_width=True)
+        demo_clicked = st.button(
+            "Tester avec un exemple",
+            icon=":material/auto_awesome:",
+            use_container_width=True,
+        )
 
 # Prédiction du classement Elo
 if run_clicked or demo_clicked:
-    source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn") if demo_clicked else pgn_input
-    progress = st.progress(0, text="Analyse des parties en cours...")
+    progress = st.progress(0, text="Préparation de l'analyse...")
     analysis_ok = False
 
     try:
+        if demo_clicked:
+            source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn")
+        elif api_user.strip():
+            progress.progress(0, text=f"Récupération des parties de {api_user.strip()} sur {platform}...")
+            if platform == "Lichess":
+                source_pgn = fetch_lichess_pgn(api_user, max_games=int(api_max))
+            else:
+                source_pgn = fetch_chesscom_pgn(api_user, max_games=int(api_max))
+        else:
+            source_pgn = pgn_input
+
         st.session_state["results"] = predict_elo_from_pgn(
             source_pgn,
             pipeline=pipeline,
@@ -419,9 +594,9 @@ if has_results:
             cache_key = ("profile_charts", profile_key)
             if cache_key not in plot_cache:
                 phases = [
-                    ("Ouverture\n(coups 1-10)", row_sel["acpl_opening_mean"], "#4C72B0"),
-                    ("Milieu de jeu\n(coups 11-30)", row_sel["acpl_middlegame_mean"], "#DD8452"),
-                    ("Finale\n(coups 31+)", row_sel["acpl_endgame_mean"], "#55A868"),
+                    ("Ouverture\n(coups 1-10)", row_sel["acpl_opening_mean"], "#4D8CC4"),
+                    ("Milieu de jeu\n(coups 11-30)", row_sel["acpl_middlegame_mean"], "#4D8CC4"),
+                    ("Finale\n(coups 31+)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
                 ]
                 labels1 = [p[0] for p in phases]
                 vals1 = [p[1] if pd.notna(p[1]) else 0.0 for p in phases]
@@ -522,20 +697,12 @@ if has_results:
                         display_vals.append(f"{val:.1f}")
 
                 sv = shap_explainer(X_arr)
-                shap_exp = shap.Explanation(
-                    values=sv.values[0],
-                    base_values=float(sv.base_values[0]),
-                    data=X_arr[0],
-                    display_data=display_vals,
-                    feature_names=fr_names,
-                )
-
                 base_elo = round(float(sv.base_values[0]))
                 pred_elo = round(float(sv.base_values[0] + sv.values[0].sum()))
 
-                fig = plt.figure(figsize=(8, 4.5))
-                shap.plots.waterfall(shap_exp, max_display=10, show=False)
-                style_dark_shap(fig)
+                fig = plot_shap_waterfall(
+                    sv.values[0], float(sv.base_values[0]), fr_names, display_vals, max_display=10
+                )
                 plot_cache[cache_key] = (fig_to_png(fig), base_elo, pred_elo)
 
             shap_png, base_elo, pred_elo = plot_cache[cache_key]
