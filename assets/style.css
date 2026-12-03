@@ -1,0 +1,87 @@
+:root {
+    --chess-green: #81B64C;
+}
+
+/* Masque les indications dans les champs texte */
+div[data-testid="InputInstructions"] {
+    display: none !important;
+}
+
+
+/* Agrandit l'icône d'aide (?) du curseur Stockfish */
+section[data-testid="stSidebar"] [data-testid="stTooltipIcon"] svg,
+section[data-testid="stSidebar"] [data-testid="stTooltipHoverTarget"] svg {
+    width: 20px !important;
+    height: 20px !important;
+}
+
+
+/* Supprime la barre glissante native (BaseWeb + React Aria) et la ligne fine grise */
+[data-baseweb="tab-highlight"],
+[data-baseweb="tab-border"],
+div[data-testid="stTabs"] .react-aria-SelectionIndicator,
+div[data-testid="stTabs"] [role="tablist"] > div:not([role="tab"]):not(:has([role="tab"])) {
+    display: none !important;
+}
+
+
+/* Onglets style Chess.com (sans boutons pleins, barre verte 4 px) */
+div[data-testid="stTabs"] [role="tab"] {
+    border: none !important;
+    border-radius: 0 !important;
+    background-color: transparent !important;
+    padding: 8px 4px 10px 4px !important;
+    border-bottom: 4px solid transparent !important;
+    color: #A7A6A2 !important;
+}
+div[data-testid="stTabs"] [role="tab"] * {
+    color: #A7A6A2 !important;
+    font-weight: 600 !important;
+}
+div[data-testid="stTabs"] [role="tab"]:hover,
+div[data-testid="stTabs"] [role="tab"]:hover * {
+    color: #FFFFFF !important;
+}
+div[data-testid="stTabs"] [role="tab"][aria-selected="true"] {
+    border-bottom: 4px solid var(--chess-green) !important;
+    color: #FFFFFF !important;
+}
+div[data-testid="stTabs"] [role="tab"][aria-selected="true"] * {
+    color: #FFFFFF !important;
+}
+
+
+/* Zone de dépôt : pointillés longs */
+[data-testid="stFileUploaderDropzone"] {
+    border: none !important;
+    border-radius: 10px !important;
+    background-image: url("data:image/svg+xml,%3csvg width='100%25' height='100%25' xmlns='http://www.w3.org/2000/svg'%3e%3crect width='100%25' height='100%25' fill='none' rx='10' ry='10' stroke='rgba(255,255,255,0.45)' stroke-width='3' stroke-dasharray='10%2c 7' stroke-linecap='round'/%3e%3c/svg%3e") !important;
+}
+
+
+/* Bouton principal "Prédire le classement Elo" : bleu plein quand actif */
+button[data-testid="stBaseButton-primary"]:not(:disabled),
+button[data-testid="baseButton-primary"]:not(:disabled) {
+    background-color: #2E6F9E !important;
+    border-color: #2E6F9E !important;
+    color: #FFFFFF !important;
+}
+button[data-testid="stBaseButton-primary"]:not(:disabled):hover,
+button[data-testid="baseButton-primary"]:not(:disabled):hover {
+    background-color: #24587D !important;
+    border-color: #24587D !important;
+}
+
+
+/* Bouton "Tester avec un exemple" : contour bleu */
+div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="stBaseButton-secondary"],
+div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="baseButton-secondary"] {
+    border: 1.5px solid #3B82F6 !important;
+    color: #60A5FA !important;
+    background-color: rgba(59, 130, 246, 0.08) !important;
+}
+div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="stBaseButton-secondary"]:hover,
+div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="baseButton-secondary"]:hover {
+    background-color: rgba(59, 130, 246, 0.18) !important;
+    border-color: #60A5FA !important;
+}
