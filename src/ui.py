@@ -1,6 +1,9 @@
 import base64
 import io
 import re
+import json
+import os
+import streamlit.components.v1 as components
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -283,23 +286,54 @@ def _bar_color_99(score: int) -> str:
 
 def render_profile_card_99(row_sel: pd.Series) -> None:
     stats = [
-        ("Ouverture", _exp_score(row_sel.get("acpl_opening_mean"), k=0.0125), "Non atteinte"),
-        ("Milieu de jeu", _exp_score(row_sel.get("acpl_middlegame_mean"), k=0.010), "Non atteinte"),
-        ("Finale", _exp_score(row_sel.get("acpl_endgame_mean"), k=0.009), "Non atteinte"),
-        ("Solidité", compute_solidity_score(row_sel), "Indisponible"),
-        ("Régularité", compute_regularity_score(row_sel), "Partie courte"),
-        ("Gestion du temps", compute_time_management_score(row_sel), "Sans pendules"),
+        (
+            "Ouverture",
+            _exp_score(row_sel.get("acpl_opening_mean"), k=0.0125),
+            "Non atteinte",
+            "Qualité des coups sur les 10 premiers coups (basée sur l'ACPL).",
+        ),
+        (
+            "Milieu de jeu",
+            _exp_score(row_sel.get("acpl_middlegame_mean"), k=0.010),
+            "Non atteinte",
+            "Qualité des coups du 11e au 30e coup (basée sur l'ACPL).",
+        ),
+        (
+            "Finale",
+            _exp_score(row_sel.get("acpl_endgame_mean"), k=0.009),
+            "Non atteinte",
+            "Qualité des coups à partir du 31e coup (basée sur l'ACPL).",
+        ),
+        (
+            "Solidité",
+            compute_solidity_score(row_sel),
+            "Indisponible",
+            "Capacité à éviter les imprécisions, erreurs et surtout les gaffes.",
+        ),
+        (
+            "Régularité",
+            compute_regularity_score(row_sel),
+            "Partie courte",
+            "Constance de la qualité des coups au cours d'une même partie.",
+        ),
+        (
+            "Gestion du temps",
+            compute_time_management_score(row_sel),
+            "Sans pendules",
+            "Équilibre entre rythme de jeu, précision et coups joués en zeitnot.",
+        ),
     ]
 
-    valid_scores = [s for _, s, _ in stats if s is not None]
+    valid_scores = [s for _, s, _, _ in stats if s is not None]
     overall = int(round(np.mean(valid_scores))) if valid_scores else 50
 
     rows_html = []
-    for label, score, empty_txt in stats:
+    for label, score, empty_txt, tip in stats:
         if score is None:
             rows_html.append(
                 f'<div class="fut-stat">'
-                f'<div class="fut-stat-row"><span class="fut-label-muted">{label}</span>'
+                f'<div class="fut-stat-row">'
+                f'<span class="fut-label-muted fut-tip" data-tip="{tip}">{label}</span>'
                 f'<span class="fut-empty">{empty_txt}</span></div>'
                 f'<div class="fut-bar-empty"></div>'
                 f'</div>'
@@ -308,7 +342,8 @@ def render_profile_card_99(row_sel: pd.Series) -> None:
             color = _bar_color_99(score)
             rows_html.append(
                 f'<div class="fut-stat">'
-                f'<div class="fut-stat-row"><span class="fut-label">{label}</span>'
+                f'<div class="fut-stat-row">'
+                f'<span class="fut-label fut-tip" data-tip="{tip}">{label}</span>'
                 f'<strong>{score}</strong></div>'
                 f'<div class="fut-bar-track">'
                 f'<div class="fut-bar-fill" style="width:{score}%; background:{color};"></div>'
@@ -576,23 +611,6 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
     return moves
 
 
-def get_best_move_for_fen(
-    fen: str, stockfish_path: str | None, time_limit: float = 0.08
-) -> tuple[str | None, str | None]:
-    if not stockfish_path:
-        return None, None
-    board = chess.Board(fen)
-    if board.is_game_over():
-        return None, None
-    with chess.engine.SimpleEngine.popen_uci(stockfish_path) as engine:
-        info = engine.analyse(board, chess.engine.Limit(time=time_limit))
-    pv = info.get("pv")
-    if not pv:
-        return None, None
-    best_move = pv[0]
-    return best_move.uci(), board.san(best_move)
-
-
 def describe_eval(cp: float) -> str:
     if abs(cp) < 30:
         return "égalité"
@@ -619,72 +637,620 @@ def classify_move(cpl: float, is_best: bool) -> tuple[str, str, str, str]:
     return "Gaffe", f"-{cpl:.0f} cp", "#C0392B", "flèche rouge"
 
 
-def render_move_banner(cpl: float, is_best: bool) -> None:
-    label, detail, color, _ = classify_move(cpl, is_best)
-    st.markdown(
-        f'<div class="move-banner" style="color:{color}; background:{color}1A; border-color:{color}66;">'
-        f'<span>● {label}</span><span>{detail}</span>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
+@st.cache_data
+def _get_piece_svg_data_uris() -> dict[str, str]:
+    """Encode les 12 pièces vectorielles de python-chess (fonctionne hors ligne / Docker)."""
+    return {
+        sym: "data:image/svg+xml;base64,"
+        + base64.b64encode(
+            chess.svg.piece(chess.Piece.from_symbol(sym)).encode("utf-8")
+        ).decode("ascii")
+        for sym in "PNBRQKpnbrqk"
+    }
 
 
-def render_chess_board(
-    fen_after: str,
-    played_uci: str,
-    eval_cp: float = 0.0,
-    cpl: float = 0.0,
-    best_uci: str | None = None,
-    flip: bool = False,
-    size: int = 400,
+def prepare_interactive_moves(
+    pgn_text: str,
+    white_name: str,
+    black_name: str,
+    stockfish_path: str | None,
+    time_limit: float = 0.03,
+) -> list[dict]:
+    """Prépare tous les coups d'une partie avec leur meilleur coup Stockfish et métadonnées d'affichage."""
+    moves = extract_game_moves(pgn_text)
+    if not moves:
+        return []
+
+    engine = None
+    if stockfish_path and os.path.exists(stockfish_path):
+        engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
+
+    try:
+        for m in moves:
+            best_uci, best_san = None, None
+            if engine is not None:
+                board = chess.Board(m["fen_before"])
+                if not board.is_game_over():
+                    info = engine.analyse(board, chess.engine.Limit(time=time_limit))
+                    pv = info.get("pv")
+                    if pv:
+                        best_uci = pv[0].uci()
+                        best_san = board.san(pv[0])
+
+            is_best = best_uci == m["uci"]
+            label, detail, color, arrow_name = classify_move(m["cpl"], is_best)
+            dots = "." if m["side_lbl"] == "Blancs" else "..."
+
+            m.update({
+                "best_uci": best_uci,
+                "best_san": best_san or "—",
+                "is_best": is_best,
+                "label": label,
+                "detail": detail,
+                "color": color,
+                "arrow_name": arrow_name,
+                "player": white_name if m["side_lbl"] == "Blancs" else black_name,
+                "slider_lbl": f"{m['move_num']}{dots} {m['san']}",
+                "white_pct": float(np.clip(cp_to_win_pct(m["eval_after"]), 5.0, 95.0)),
+                "eval_before_txt": f"{m['eval_before'] / 100:+.2f}",
+                "eval_after_txt": f"{m['eval_after'] / 100:+.2f}",
+                "eval_before_desc": describe_eval(m["eval_before"]),
+                "eval_after_desc": describe_eval(m["eval_after"]),
+            })
+    finally:
+        if engine is not None:
+            engine.quit()
+
+    return moves
+
+
+def render_sliding_board_viewer(
+    moves: list[dict], board_size: int = 420, default_flip: bool = False
 ) -> None:
-    board = chess.Board(fen_after)
-    played = chess.Move.from_uci(played_uci)
-    is_best = best_uci == played_uci
-    _, _, played_color, _ = classify_move(cpl, is_best)
+    pieces_json = json.dumps(_get_piece_svg_data_uris())
+    moves_json = json.dumps(moves, ensure_ascii=False).replace("</", "<\\/")
+    checked_attr = "checked" if default_flip else ""
+    flipped_js = "true" if default_flip else "false"
 
-    arrows = [chess.svg.Arrow(played.from_square, played.to_square, color=f"{played_color}E6")]
-    if best_uci and not is_best:
-        best = chess.Move.from_uci(best_uci)
-        arrows.append(chess.svg.Arrow(best.from_square, best.to_square, color="#81B64CE6"))
+    html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8" />
+    <style>
+      * {{ box-sizing: border-box; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }}
+      body {{ margin: 0; padding: 4px 0; background: transparent; color: #FAFAFA; overflow-x: hidden; }}
+      .layout {{ display: flex; gap: 26px; align-items: flex-start; }}
+      .board-zone {{ display: flex; gap: 10px; align-items: stretch; flex-shrink: 0; }}
+      .eval-bar {{
+        width: 34px; height: {board_size}px; border-radius: 6px; overflow: hidden;
+        display: flex; flex-direction: column; position: relative;
+        border: 1px solid rgba(255,255,255,0.16); flex-shrink: 0;
+      }}
+      .eval-black {{ background: #2B2F3A; transition: height 220ms ease; }}
+      .eval-white {{ background: #ECECEC; transition: height 220ms ease; }}
+      .eval-score {{
+        position: absolute; left: 0; right: 0; text-align: center;
+        font-size: 10px; font-weight: 700; pointer-events: none;
+      }}
+      .board {{
+        position: relative; width: {board_size}px; height: {board_size}px;
+        border-radius: 8px; overflow: hidden; user-select: none;
+        box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+      }}
+      .squares {{
+        display: grid; grid-template-columns: repeat(8, 1fr);
+        grid-template-rows: repeat(8, 1fr); width: 100%; height: 100%;
+      }}
+      .sq {{ position: relative; width: 100%; height: 100%; }}
+      .sq.light {{ background: #F0D9B5; }}
+      .sq.dark {{ background: #B58863; }}
+      .sq.last::after {{
+        content: ""; position: absolute; inset: 0; background: rgba(205, 210, 106, 0.50);
+      }}
+      .coord {{ position: absolute; font-size: 10px; font-weight: 700; z-index: 2; pointer-events: none; }}
+      .coord-rank {{ top: 2px; left: 3px; }}
+      .coord-file {{ bottom: 1px; right: 3px; }}
+      .pieces, .arrows {{ position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }}
+      .piece {{ position: absolute; width: 12.5%; height: 12.5%; z-index: 3; will-change: transform; }}
+      .arrows {{ z-index: 4; }}
 
-    svg_str = chess.svg.board(
-        board,
-        lastmove=played,
-        arrows=arrows,
-        orientation=chess.BLACK if flip else chess.WHITE,
-        size=size,
-    )
-    b64 = base64.b64encode(svg_str.encode("utf-8")).decode("ascii")
+      .ctrl {{ flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 11px; }}
+      .row {{ display: flex; gap: 8px; align-items: center; }}
 
-    white_pct = float(np.clip(cp_to_win_pct(eval_cp), 5.0, 95.0))
-    black_pct = 100.0 - white_pct
-    eval_pawns = round(eval_cp / 100, 1)
-    if eval_pawns == 0:
-        score_txt = "0.0"
-    else:
-        score_txt = f"{eval_pawns:+.0f}" if abs(eval_pawns) >= 10 else f"{eval_pawns:+.1f}"
-    white_ahead = eval_cp >= 0
+      button {{
+        position: relative;
+        background: #2C2C2C;
+        color: #E8E8E8;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s, border-color 0.15s;
+      }}
+      button:hover:not(:disabled) {{
+        background: #3A3A3A;
+        border-color: rgba(255, 255, 255, 0.28);
+      }}
+      button:disabled {{
+        background: #202020;
+        color: #6B6B6B;
+        border-color: rgba(255, 255, 255, 0.06);
+        cursor: not-allowed;
+      }}
+      button[data-tip]::after {{
+        content: attr(data-tip); position: absolute; bottom: calc(100% + 7px); left: 50%;
+        transform: translateX(-50%); background: #181818; color: #F3F4F6;
+        border: 1px solid rgba(255,255,255,0.18); border-radius: 6px; padding: 4px 9px;
+        font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none;
+        opacity: 0; z-index: 999; transition: opacity 0ms;
+      }}
+      button[data-tip]:hover:not(:disabled)::after {{
+        opacity: 1; transition: opacity 80ms ease 50ms;
+      }}
 
-    if not flip:
-        top_div = f'<div class="eval-fill-black" style="height:{black_pct:.1f}%;"></div>'
-        bot_div = f'<div class="eval-fill-white" style="height:{white_pct:.1f}%;"></div>'
-        score_pos = "eval-score-bottom" if white_ahead else "eval-score-top"
-    else:
-        top_div = f'<div class="eval-fill-white" style="height:{white_pct:.1f}%;"></div>'
-        bot_div = f'<div class="eval-fill-black" style="height:{black_pct:.1f}%;"></div>'
-        score_pos = "eval-score-top" if white_ahead else "eval-score-bottom"
+      #btnInacc[data-tip]::after {{
+        left: 0;
+        transform: none;
+      }}
+      #btnBlunder[data-tip]::after {{
+        left: auto;
+        right: 0;
+        transform: none;
+      }}
 
-    score_color = "#1A1D24" if white_ahead else "#F3F4F6"
+      .btn-nav {{
+        width: 150px;
+        padding: 9px 12px;
+        font-size: 15px;
+        line-height: 1.1;
+      }}
+      .btn-jump {{
+        flex: 1;
+        min-height: 40px;
+        font-size: 13.5px;
+        padding: 10px 10px;
+      }}
+      #btnInacc:not(:disabled) {{
+        color: #F2CC3D;
+        background: rgba(230, 184, 0, 0.12);
+        border-color: rgba(230, 184, 0, 0.42);
+      }}
+      #btnInacc:hover:not(:disabled) {{
+        background: rgba(230, 184, 0, 0.22);
+        border-color: rgba(230, 184, 0, 0.72);
+      }}
 
-    st.markdown(
-        f'<div class="board-wrapper">'
-        f'  <div class="eval-bar" style="min-height:{size}px;">'
-        f'    {top_div}{bot_div}'
-        f'    <span class="eval-score {score_pos}" style="color:{score_color};">{score_txt}</span>'
-        f'  </div>'
-        f'  <img src="data:image/svg+xml;base64,{b64}" '
-        f'       style="width:{size}px; max-width:calc(100% - 38px); aspect-ratio:1/1; border-radius:8px;" />'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
+      #btnMistake:not(:disabled) {{
+        color: #F2994A;
+        background: rgba(230, 126, 34, 0.12);
+        border-color: rgba(230, 126, 34, 0.42);
+      }}
+      #btnMistake:hover:not(:disabled) {{
+        background: rgba(230, 126, 34, 0.22);
+        border-color: rgba(230, 126, 34, 0.72);
+      }}
+
+      #btnBlunder:not(:disabled) {{
+        color: #FF7A6B;
+        background: rgba(231, 76, 60, 0.18);
+        border-color: rgba(231, 76, 60, 0.56);
+      }}
+      #btnBlunder:hover:not(:disabled) {{
+        background: rgba(231, 76, 60, 0.28);
+        border-color: rgba(231, 76, 60, 0.85);
+      }}
+      .flip-wrap {{
+        margin-left: auto;
+        flex-shrink: 0;
+        white-space: nowrap;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        cursor: pointer;
+      }}
+      .flip-wrap input {{ accent-color: #2E6F9E; width: 16px; height: 16px; cursor: pointer; }}
+
+      .slider-head {{ display: flex; justify-content: space-between; font-size: 13px; color: #D1D5DB; margin-bottom: 4px; }}
+      input[type="range"] {{ width: 100%; accent-color: #2E6F9E; cursor: pointer; margin: 0; }}
+      .move-title {{
+        font-size: 20px;
+        font-weight: 700;
+        margin: 8px 0 2px 0;
+        padding-top: 14px;
+        border-top: 1px solid rgba(255, 255, 255, 0.10);
+      }}
+
+      .metrics {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
+      .metric-box {{
+        background: #222222;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        padding: 10px 14px;
+      }}
+      .metric-lbl {{
+        font-size: 13.5px;
+        font-weight: 500;
+        color: #D0D0D0;
+        margin-bottom: 3px;
+      }}
+      .metric-val {{ font-size: 25px; font-weight: 700; color: #FAFAFA; line-height: 1.2; }}
+
+      .banner {{
+        display: flex; align-items: center; justify-content: space-between;
+        min-height: 44px; padding: 8px 14px; border-radius: 8px;
+        border: 1px solid transparent; font-size: 15px; font-weight: 600;
+      }}
+      .eval-line {{ font-size: 13px; color: #9CA3AF; line-height: 1.45; }}
+      .eval-line strong {{ color: #E5E7EB; }}
+      .kbd-hint {{
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 12.5px;
+        color: #9CA3AF;
+        margin-top: 2px;
+      }}
+      .kbd-hint kbd {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 24px;
+        height: 22px;
+        padding: 0 6px;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 700;
+        color: #E8E8E8;
+        background: #2C2C2C;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-bottom: 2px solid rgba(255, 255, 255, 0.28);
+        border-radius: 5px;
+        line-height: 1;
+      }}
+      .kbd-sep {{
+        color: #4B5563;
+        margin: 0 2px;
+      }}
+
+      @media (max-width: 760px) {{
+        .layout {{ flex-direction: column; gap: 16px; }}
+        .board-zone {{ width: 100%; justify-content: center; }}
+        .board {{ width: min({board_size}px, calc(100vw - 54px)); height: min({board_size}px, calc(100vw - 54px)); }}
+        .eval-bar {{ height: min({board_size}px, calc(100vw - 54px)); }}
+        .ctrl {{ width: 100%; }}
+      }}
+    </style>
+    </head>
+    <body>
+    <div class="layout" tabindex="0" id="root">
+      <div class="board-zone">
+        <div class="eval-bar" id="evalBar">
+          <div id="barTop"></div>
+          <div id="barBot"></div>
+          <span class="eval-score" id="evalScore"></span>
+        </div>
+        <div class="board">
+          <div class="squares" id="squares"></div>
+          <div class="pieces" id="pieces"></div>
+          <svg class="arrows" id="arrows" viewBox="0 0 800 800"></svg>
+        </div>
+      </div>
+
+      <div class="ctrl">
+        <div>
+          <div class="slider-head">
+            <span>Navigation dans la partie</span>
+            <strong id="sliderLbl"></strong>
+          </div>
+          <input type="range" id="plySlider" min="0" max="0" value="0" />
+        </div>
+
+        <div class="row">
+          <button class="btn-nav" id="btnPrev" data-tip="Coup précédent">◀</button>
+          <button class="btn-nav" id="btnNext" data-tip="Coup suivant">▶</button>
+          <label class="flip-wrap">
+            <input type="checkbox" id="chkFlip" {checked_attr} />
+            <span>Retourner l'échiquier</span>
+          </label>
+        </div>
+
+        <div class="row">
+          <button class="btn-jump" id="btnInacc"></button>
+          <button class="btn-jump" id="btnMistake"></button>
+          <button class="btn-jump" id="btnBlunder"></button>
+        </div>
+
+        <div class="move-title" id="moveTitle"></div>
+
+        <div class="metrics">
+          <div class="metric-box">
+            <div class="metric-lbl" id="lblPlayed"></div>
+            <div class="metric-val" id="valPlayed"></div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">Meilleur coup (flèche verte)</div>
+            <div class="metric-val" id="valBest"></div>
+          </div>
+        </div>
+
+        <div class="banner" id="banner">
+          <span id="bannerLabel"></span>
+          <span id="bannerDetail"></span>
+        </div>
+
+        <div class="eval-line" id="evalLine"></div>
+        <div class="kbd-hint">
+          <span>Raccourcis :</span>
+          <kbd>←</kbd><span>Coup précédent</span>
+          <span class="kbd-sep">·</span>
+          <kbd>→</kbd><span>Coup suivant</span>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const PIECES = {pieces_json};
+      const MOVES = {moves_json};
+      const FILES = "abcdefgh";
+
+      let curIdx = 0;
+      let flipped = {flipped_js};
+
+      const whitePlayer = (MOVES.find(m => m.side_lbl === "Blancs") || {{}}).player || "Blancs";
+      const blackPlayer = (MOVES.find(m => m.side_lbl === "Noirs") || {{}}).player || "Noirs";
+
+      const slider = document.getElementById("plySlider");
+      slider.max = Math.max(0, MOVES.length - 1);
+
+      function setupJumpBtn(id, label, tip, list) {{
+        const btn = document.getElementById(id);
+        btn.textContent = `${{label}} (${{list.length}})`;
+        btn.dataset.tip = tip;
+        btn.disabled = list.length === 0;
+        btn.onclick = () => {{
+          const nxt = list.find(i => i > curIdx);
+          goTo(nxt !== undefined ? nxt : list[0], "forward");
+        }};
+      }}
+
+      function updateJumpButtons() {{
+        const targetSide = flipped ? "Noirs" : "Blancs";
+        const targetPlayer = flipped ? blackPlayer : whitePlayer;
+
+        const inaccIdx = MOVES
+          .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 50 && m.cpl < 100 ? i : -1))
+          .filter(i => i >= 0);
+        const mistakeIdx = MOVES
+          .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 100 && m.cpl < 200 ? i : -1))
+          .filter(i => i >= 0);
+        const blunderIdx = MOVES
+          .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 200 ? i : -1))
+          .filter(i => i >= 0);
+
+        setupJumpBtn("btnInacc", "Imprécision", `Aller à la prochaine imprécision de ${{targetPlayer}}`, inaccIdx);
+        setupJumpBtn("btnMistake", "Erreur", `Aller à la prochaine erreur de ${{targetPlayer}}`, mistakeIdx);
+        setupJumpBtn("btnBlunder", "Gaffe", `Aller à la prochaine gaffe de ${{targetPlayer}}`, blunderIdx);
+      }}
+
+      updateJumpButtons();
+
+      function parseSq(sq) {{
+        return {{ file: sq.charCodeAt(0) - 97, rank: parseInt(sq[1], 10) - 1 }};
+      }}
+      function toScreen(file, rank) {{
+        return flipped ? {{ col: 7 - file, row: rank }} : {{ col: file, row: 7 - rank }};
+      }}
+      function parseFen(fen) {{
+        const out = [];
+        const rows = fen.split(" ")[0].split("/");
+        for (let r = 0; r < 8; r++) {{
+          let f = 0;
+          for (const ch of rows[r]) {{
+            if (ch >= "1" && ch <= "8") f += parseInt(ch, 10);
+            else {{ out.push({{ sym: ch, file: f, rank: 7 - r }}); f++; }}
+          }}
+        }}
+        return out;
+      }}
+
+      function drawArrow(svg, uci, color) {{
+        const a = parseSq(uci.slice(0, 2));
+        const b = parseSq(uci.slice(2, 4));
+        const s1 = toScreen(a.file, a.rank);
+        const s2 = toScreen(b.file, b.rank);
+        const x1 = s1.col * 100 + 50, y1 = s1.row * 100 + 50;
+        const x2 = s2.col * 100 + 50, y2 = s2.row * 100 + 50;
+        const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+        if (len < 1) return;
+        const ux = dx / len, uy = dy / len, px = -uy, py = ux;
+
+        const ns = "http://www.w3.org/2000/svg";
+        const line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", x1 + ux * 16);
+        line.setAttribute("y1", y1 + uy * 16);
+        line.setAttribute("x2", x2 - ux * 30);
+        line.setAttribute("y2", y2 - uy * 30);
+        line.setAttribute("stroke", color);
+        line.setAttribute("stroke-width", "14");
+        line.setAttribute("stroke-linecap", "round");
+        line.setAttribute("opacity", "0.88");
+
+        const head = document.createElementNS(ns, "polygon");
+        const tip = `${{x2 - ux * 6}},${{y2 - uy * 6}}`;
+        const p1 = `${{x2 - ux * 34 + px * 20}},${{y2 - uy * 34 + py * 20}}`;
+        const p2 = `${{x2 - ux * 34 - px * 20}},${{y2 - uy * 34 - py * 20}}`;
+        head.setAttribute("points", `${{tip}} ${{p1}} ${{p2}}`);
+        head.setAttribute("fill", color);
+        head.setAttribute("opacity", "0.88");
+
+        svg.appendChild(line);
+        svg.appendChild(head);
+      }}
+
+      function slidePiece(el, fFile, fRank, tFile, tRank) {{
+        if (!el) return;
+        const sFrom = toScreen(fFile, fRank);
+        const sTo = toScreen(tFile, tRank);
+        const dx = (sFrom.col - sTo.col) * 100;
+        const dy = (sFrom.row - sTo.row) * 100;
+        el.style.transition = "none";
+        el.style.transform = `translate(${{dx}}%, ${{dy}}%)`;
+        void el.offsetWidth;
+        el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "translate(0, 0)";
+      }}
+
+      function render(animMode, undoneMove) {{
+        const m = MOVES[curIdx];
+        const fromSq = parseSq(m.uci.slice(0, 2));
+        const toSq = parseSq(m.uci.slice(2, 4));
+
+        const sqEl = document.getElementById("squares");
+        sqEl.innerHTML = "";
+        for (let row = 0; row < 8; row++) {{
+          for (let col = 0; col < 8; col++) {{
+            const file = flipped ? 7 - col : col;
+            const rank = flipped ? row : 7 - row;
+            const isLight = (file + rank) % 2 === 1;
+            const isLast = (file === fromSq.file && rank === fromSq.rank) ||
+                           (file === toSq.file && rank === toSq.rank);
+            const div = document.createElement("div");
+            div.className = `sq ${{isLight ? "light" : "dark"}} ${{isLast ? "last" : ""}}`;
+            const txtColor = isLight ? "#B58863" : "#F0D9B5";
+            if (col === 0) {{
+              div.innerHTML += `<span class="coord coord-rank" style="color:${{txtColor}}">${{rank + 1}}</span>`;
+            }}
+            if (row === 7) {{
+              div.innerHTML += `<span class="coord coord-file" style="color:${{txtColor}}">${{FILES[file]}}</span>`;
+            }}
+            sqEl.appendChild(div);
+          }}
+        }}
+
+        const piecesEl = document.getElementById("pieces");
+        piecesEl.innerHTML = "";
+        const boardPieces = parseFen(m.fen_after);
+        const domBySq = {{}};
+        const symBySq = {{}};
+
+        for (const p of boardPieces) {{
+          const s = toScreen(p.file, p.rank);
+          const img = document.createElement("img");
+          img.src = PIECES[p.sym];
+          img.className = "piece";
+          img.style.left = `${{s.col * 12.5}}%`;
+          img.style.top = `${{s.row * 12.5}}%`;
+          piecesEl.appendChild(img);
+          const key = `${{p.file}}-${{p.rank}}`;
+          domBySq[key] = img;
+          symBySq[key] = p.sym;
+        }}
+
+        if (animMode === "forward") {{
+          const movedSym = symBySq[`${{toSq.file}}-${{toSq.rank}}`];
+          slidePiece(domBySq[`${{toSq.file}}-${{toSq.rank}}`], fromSq.file, fromSq.rank, toSq.file, toSq.rank);
+          if (movedSym && movedSym.toLowerCase() === "k" && Math.abs(fromSq.file - toSq.file) === 2) {{
+            const rFrom = toSq.file > fromSq.file ? 7 : 0;
+            const rTo = toSq.file > fromSq.file ? 5 : 3;
+            slidePiece(domBySq[`${{rTo}}-${{toSq.rank}}`], rFrom, fromSq.rank, rTo, toSq.rank);
+          }}
+        }} else if (animMode === "backward" && undoneMove) {{
+          const uFrom = parseSq(undoneMove.uci.slice(0, 2));
+          const uTo = parseSq(undoneMove.uci.slice(2, 4));
+          const backSym = symBySq[`${{uFrom.file}}-${{uFrom.rank}}`];
+          slidePiece(domBySq[`${{uFrom.file}}-${{uFrom.rank}}`], uTo.file, uTo.rank, uFrom.file, uFrom.rank);
+          if (backSym && backSym.toLowerCase() === "k" && Math.abs(uFrom.file - uTo.file) === 2) {{
+            const rFrom = uTo.file > uFrom.file ? 7 : 0;
+            const rTo = uTo.file > uFrom.file ? 5 : 3;
+            slidePiece(domBySq[`${{rFrom}}-${{uFrom.rank}}`], rTo, uFrom.rank, rFrom, uFrom.rank);
+          }}
+        }}
+
+        const svg = document.getElementById("arrows");
+        svg.innerHTML = "";
+        drawArrow(svg, m.uci, m.color);
+        if (m.best_uci && !m.is_best) {{
+          drawArrow(svg, m.best_uci, "#81B64C");
+        }}
+
+        const wPct = m.white_pct;
+        const bPct = 100 - wPct;
+        const topEl = document.getElementById("barTop");
+        const botEl = document.getElementById("barBot");
+        const scoreEl = document.getElementById("evalScore");
+        const wAhead = m.eval_after >= 0;
+
+        if (!flipped) {{
+          topEl.className = "eval-black"; topEl.style.height = `${{bPct}}%`;
+          botEl.className = "eval-white"; botEl.style.height = `${{wPct}}%`;
+          scoreEl.style.top = wAhead ? "auto" : "5px";
+          scoreEl.style.bottom = wAhead ? "5px" : "auto";
+        }} else {{
+          topEl.className = "eval-white"; topEl.style.height = `${{wPct}}%`;
+          botEl.className = "eval-black"; botEl.style.height = `${{bPct}}%`;
+          scoreEl.style.top = wAhead ? "5px" : "auto";
+          scoreEl.style.bottom = wAhead ? "auto" : "5px";
+        }}
+        scoreEl.style.color = wAhead ? "#1A1D24" : "#F3F4F6";
+        const evalPawns = Math.round(m.eval_after / 10) / 10;
+        if (evalPawns === 0) {{
+          scoreEl.textContent = "0.0";
+        }} else {{
+          const sign = evalPawns > 0 ? "+" : "-";
+          const absVal = Math.abs(evalPawns);
+          scoreEl.textContent = `${{sign}}${{absVal >= 10 ? absVal.toFixed(0) : absVal.toFixed(1)}}`;
+        }}
+
+        slider.value = curIdx;
+        document.getElementById("sliderLbl").textContent = m.slider_lbl;
+        document.getElementById("moveTitle").textContent = `Coup ${{m.move_num}} — ${{m.player}} (${{m.side_lbl}})`;
+        document.getElementById("lblPlayed").textContent = `Coup joué (${{m.arrow_name}})`;
+        document.getElementById("valPlayed").textContent = m.san;
+        document.getElementById("valBest").textContent = m.best_san;
+
+        const banner = document.getElementById("banner");
+        banner.style.color = m.color;
+        banner.style.background = `${{m.color}}1A`;
+        banner.style.borderColor = `${{m.color}}66`;
+        document.getElementById("bannerLabel").textContent = `● ${{m.label}}`;
+        document.getElementById("bannerDetail").textContent = m.detail;
+
+        document.getElementById("evalLine").innerHTML =
+          `Évaluation : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}}) ` +
+          `→ <strong>${{m.eval_after_txt}}</strong> (${{m.eval_after_desc}})`;
+
+        document.getElementById("btnPrev").disabled = curIdx === 0;
+        document.getElementById("btnNext").disabled = curIdx === MOVES.length - 1;
+      }}
+
+      function goTo(idx, animMode = "forward") {{
+        const nextIdx = Math.max(0, Math.min(MOVES.length - 1, idx));
+        const undoneMove = (animMode === "backward" && curIdx === nextIdx + 1) ? MOVES[curIdx] : null;
+        curIdx = nextIdx;
+        render(animMode, undoneMove);
+      }}
+
+      document.getElementById("btnPrev").onclick = () => goTo(curIdx - 1, "backward");
+      document.getElementById("btnNext").onclick = () => goTo(curIdx + 1, "forward");
+      slider.oninput = (e) => goTo(parseInt(e.target.value, 10), "none");
+      document.getElementById("chkFlip").onchange = (e) => {{
+        flipped = e.target.checked;
+        updateJumpButtons();
+        render("none", null);
+      }};
+      window.addEventListener("keydown", (e) => {{
+        if (e.key === "ArrowLeft") {{ e.preventDefault(); goTo(curIdx - 1, "backward"); }}
+        if (e.key === "ArrowRight") {{ e.preventDefault(); goTo(curIdx + 1, "forward"); }}
+      }});
+
+      render("none", null);
+    </script>
+    </body>
+    </html>
+    """
+    components.html(html, height=board_size + 28, scrolling=False)

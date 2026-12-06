@@ -92,6 +92,43 @@ div[data-testid="stTooltipContent"] {
     pointer-events: none !important;
 }
 
+/* Bouton "Prédire le classement Elo" (vert plus sombre, identique dans les 3 onglets) */
+div[class*="st-key-run_"] button {
+    background-color: #4E7F29 !important;
+    border-color: #5E9633 !important;
+    color: #FAFAFA !important;
+    font-weight: 600 !important;
+}
+div[class*="st-key-run_"] button:hover {
+    background-color: #5C9432 !important;
+    border-color: #70B03F !important;
+    color: #FFFFFF !important;
+}
+div[class*="st-key-run_"] button:active,
+div[class*="st-key-run_"] button:focus {
+    background-color: #3F6820 !important;
+    border-color: #5E9633 !important;
+    color: #FFFFFF !important;
+}
+
+/* Bouton "Tester avec un exemple" (gris neutre, identique dans les 3 onglets) */
+div[class*="st-key-demo_"] button {
+    background-color: #262626 !important;
+    border-color: rgba(255, 255, 255, 0.18) !important;
+    color: #FAFAFA !important;
+}
+div[class*="st-key-demo_"] button:hover {
+    background-color: #333333 !important;
+    border-color: rgba(255, 255, 255, 0.32) !important;
+    color: #FFFFFF !important;
+}
+div[class*="st-key-demo_"] button:active,
+div[class*="st-key-demo_"] button:focus {
+    background-color: #1F1F1F !important;
+    border-color: rgba(255, 255, 255, 0.25) !important;
+    color: #FFFFFF !important;
+}
+
 
 /* Infobulles instantanées (remplace le délai JS de Streamlit) */
 div[class*="st-key-tip_"] button {
@@ -127,6 +164,12 @@ div[class*="st-key-tip_"] button:hover:not(:disabled)::after {
 .st-key-tip_mistake button::after { content: "Aller à la prochaine erreur"; }
 .st-key-tip_blunder button::after { content: "Aller à la prochaine gaffe"; }
 
+
+/* Réduit l'espace vide sous le bandeau supérieur (Deploy) */
+div[data-testid="stMainBlockContainer"],
+.block-container {
+    padding-top: 2.2rem !important;
+}
 
 /* Supprime la marge interne supplémentaire du titre principal */
 h1 {
@@ -347,7 +390,6 @@ hr {
     box-sizing: border-box;
 }
 
-/* Infobulle CSS instantanée avec icône "?" */
 .tip-wrap {
     position: relative;
     display: flex;
@@ -377,7 +419,7 @@ hr {
     width: max-content;
     max-width: 100%;
     background: #111318;
-    color: #F3F4F6;
+    border-color: #A8A8A8; color: #A8A8A8;
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 6px;
     padding: 6px 10px;
@@ -401,26 +443,65 @@ hr {
     margin-bottom: 6px;
 }
 
-/* Cadres métriques compacts (onglets 2, 3 et 4) */
-.metric-card {
-    background: transparent;
-    border: 1px solid rgba(250, 250, 250, 0.2);
-    border-radius: 10px;
-    padding: 9px 14px;
-    margin-bottom: 6px;
-}
-
 .metrics-spacer {
     height: 16px;
 }
+.metric-card {
+    background: #222222;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 6px;
+}
 .metric-card-label {
-    font-size: 0.84rem;
-    color: #9CA3AF;
-    margin-bottom: 2px;
+    font-size: 0.88rem;
+    font-weight: 500;
+    color: #D0D0D0;
+    margin-bottom: 3px;
 }
 .metric-card-value {
     font-size: 1.6rem;
     font-weight: 700;
     color: #FAFAFA;
     line-height: 1.2;
+}
+
+.fut-stat-row {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.84rem;
+    margin-bottom: 3px;
+}
+.fut-tip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: help;
+    border-bottom: 1px dotted rgba(156, 163, 175, 0.55);
+}
+.fut-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    width: max-content;
+    max-width: 100%;
+    background: #111318;
+    color: #F3F4F6;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 0.77rem;
+    font-weight: 400;
+    line-height: 1.35;
+    white-space: normal;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 999;
+    transition: opacity 0ms;
+}
+.fut-tip:hover::after {
+    opacity: 1;
+    transition: opacity 80ms ease 50ms;
 }
