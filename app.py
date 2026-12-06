@@ -13,15 +13,22 @@ from src.predict import predict_elo_from_pgn
 from src.ui import (
     SHAP_CONFIG,
     build_unified_games_table,
+    classify_move,
+    describe_eval,
+    extract_game_moves,
     fig_to_png,
     format_cadence,
+    format_readable_cadence,
     format_shap_value,
+    get_best_move_for_fen,
     highlight_main_player,
     load_css,
     plot_quality_charts,
     plot_shap_waterfall,
     render_app_title,
     render_chart_card,
+    render_chess_board,
+    render_move_banner,
     render_profile_card_99,
     render_profile_metrics,
     render_stockfish_badge,
@@ -132,7 +139,7 @@ st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un mê
 with st.sidebar:
     st.header("Paramètres")
     sf_time = st.slider(
-        "Temps Stockfish par coup (s)",
+        "Temps d'analyse de Stockfish (s/coup)",
         min_value=0.01,
         max_value=0.20,
         value=0.05,
@@ -154,6 +161,14 @@ with st.sidebar:
         "**Précision** : score (0 à 100 %) évaluant la qualité globale des coups ([**formule Lichess**](https://lichess.org/page/accuracy)).  \n\n"
         "**ACPL** : perte moyenne par rapport au coup optimal, mesurée en centipions (100 cp = valeur d'un pion ; plus bas = meilleur).  \n\n"
         "**Zeitnot** : proportion de coups joués avec très peu de temps restant (< 10 s ou < 10 % du temps initial)."
+    )
+
+    st.divider()
+    st.link_button(
+        "Code source (GitHub)",
+        "https://github.com/Alex-Nanthaphak/chess-elo-prediction",
+        icon=":material/open_in_new:",
+        use_container_width=True,
     )
 
 has_results = isinstance(st.session_state.get("results"), dict)
@@ -288,7 +303,7 @@ if has_results:
     else:
         st.caption(f"{analyzed_txt}.")
 
-    tab_rank, tab_profile, tab_shap = st.tabs(["Classement prédit", "Qualité des coups", "Facteurs clés (SHAP)"])
+    tab_rank, tab_profile, tab_shap, tab_board = st.tabs(["Classement prédit", "Qualité des coups", "Facteurs clés (SHAP)", "Analyse de partie"])
 
     with tab_rank:
         imported_user = st.session_state.get("imported_user")
@@ -440,3 +455,122 @@ if has_results:
             col_shap, _ = st.columns([1.6, 0.4])
             with col_shap:
                 st.image(shap_png, use_container_width=True)
+
+    with tab_board:
+        analyzed_games = res.get("analyzed_games", [])
+        if analyzed_games:
+            game_labels = [
+                f"#{g['game_id']} · {format_readable_cadence(g['cadence'])} — "
+                f"{g['white']} vs {g['black']} ({g['result']})"
+                for g in analyzed_games
+            ]
+            g_idx = st.selectbox(
+                "Sélectionner une partie :",
+                range(len(analyzed_games)),
+                format_func=lambda i: game_labels[i],
+                key="board_game_full",
+            )
+            game_info = analyzed_games[g_idx]
+            moves = extract_game_moves(game_info["pgn"])
+
+            if moves:
+                ply_key = f"board_ply_{game_info['game_id']}"
+                st.session_state.setdefault(ply_key, 1)
+
+                inacc_plies = [mv["ply"] for mv in moves if 50 <= mv["cpl"] < 100]
+                mistake_plies = [mv["ply"] for mv in moves if 100 <= mv["cpl"] < 200]
+                blunder_plies = [mv["ply"] for mv in moves if mv["cpl"] >= 200]
+
+                def _step(delta: int, key=ply_key, max_ply=len(moves)):
+                    st.session_state[key] = max(1, min(max_ply, st.session_state[key] + delta))
+
+                def _jump_next(target_plies: list[int], key=ply_key):
+                    cur = st.session_state[key]
+                    nxt = next((p for p in target_plies if p > cur), target_plies[0])
+                    st.session_state[key] = nxt
+
+                def _fmt_move(ply: int) -> str:
+                    mv = moves[ply - 1]
+                    dots = "." if mv["side_lbl"] == "Blancs" else "..."
+                    return f"{mv['move_num']}{dots} {mv['san']}"
+
+                col_board, col_ctrl = st.columns([1.22, 1.0], vertical_alignment="top")
+
+                with col_ctrl:
+                    b_prev, b_next, b_flip = st.columns([0.6, 0.6, 1.6], vertical_alignment="center")
+                    b_prev.button("◀", on_click=_step, args=(-1,), help="Coup précédent", use_container_width=True)
+                    b_next.button("▶", on_click=_step, args=(1,), help="Coup suivant", use_container_width=True)
+                    flip_board = b_flip.toggle(
+                        "Retourner l'échiquier", value=False, key=f"flip_{game_info['game_id']}"
+                    )
+
+                    j1, j2, j3 = st.columns(3)
+                    j1.button(
+                        f"Imprécision ({len(inacc_plies)})",
+                        on_click=_jump_next,
+                        args=(inacc_plies,),
+                        disabled=not inacc_plies,
+                        help="Aller à la prochaine imprécision",
+                        use_container_width=True,
+                    )
+                    j2.button(
+                        f"Erreur ({len(mistake_plies)})",
+                        on_click=_jump_next,
+                        args=(mistake_plies,),
+                        disabled=not mistake_plies,
+                        help="Aller à la prochaine erreur",
+                        use_container_width=True,
+                    )
+                    j3.button(
+                        f"Gaffe ({len(blunder_plies)})",
+                        on_click=_jump_next,
+                        args=(blunder_plies,),
+                        disabled=not blunder_plies,
+                        help="Aller à la prochaine gaffe",
+                        use_container_width=True,
+                    )
+
+                    cur_ply = st.select_slider(
+                        "Navigation dans la partie",
+                        options=list(range(1, len(moves) + 1)),
+                        format_func=_fmt_move,
+                        key=ply_key,
+                    )
+                    m = moves[cur_ply - 1]
+
+                    bm_cache = st.session_state.setdefault("best_move_cache", {})
+                    bm_key = (m["fen_before"], sf_time)
+                    if bm_key not in bm_cache:
+                        bm_cache[bm_key] = get_best_move_for_fen(
+                            m["fen_before"], sf_path, max(sf_time, 0.08)
+                        )
+                    best_uci, best_san = bm_cache[bm_key]
+                    is_best = best_uci == m["uci"]
+
+                    player = game_info["white"] if m["side_lbl"] == "Blancs" else game_info["black"]
+                    st.subheader(f"Coup {m['move_num']} — {player} ({m['side_lbl']})")
+
+                    _, _, _, played_arrow = classify_move(m["cpl"], is_best)
+                    c1, c2 = st.columns(2)
+                    with c1.container(border=True):
+                        st.metric(f"Coup joué ({played_arrow})", m["san"])
+                    with c2.container(border=True):
+                        st.metric("Meilleur coup (flèche verte)", best_san or "—")
+
+                    render_move_banner(m["cpl"], is_best=is_best)
+
+                    st.caption(
+                        f"Évaluation : **{m['eval_before'] / 100:+.2f}** ({describe_eval(m['eval_before'])}) "
+                        f"→ **{m['eval_after'] / 100:+.2f}** ({describe_eval(m['eval_after'])})"
+                    )
+
+                with col_board:
+                    render_chess_board(
+                        m["fen_after"],
+                        played_uci=m["uci"],
+                        eval_cp=m["eval_after"],
+                        cpl=m["cpl"],
+                        best_uci=best_uci,
+                        flip=flip_board,
+                        size=480,
+                    )

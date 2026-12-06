@@ -8,6 +8,13 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import chess
+import chess.engine
+import chess.pgn
+import chess.svg
+
+from src.features import cp_to_win_pct
+
 CADENCE_ICONS = {
     "Bullet": "🚀",
     "Blitz": "⚡",
@@ -498,3 +505,160 @@ def plot_shap_waterfall(
     ax.grid(axis="x", color=MUTED_COLOR, alpha=0.15, zorder=0)
     plt.tight_layout()
     return fig
+
+def extract_game_moves(pgn_text: str) -> list[dict]:
+    """Extrait tous les coups d'un PGN annoté avec leur position avant coup et leur perte en centipions."""
+    game = chess.pgn.read_game(io.StringIO(pgn_text))
+    if game is None:
+        return []
+
+    board = game.board()
+    moves = []
+    prev_eval = 20.0
+
+    for ply, node in enumerate(game.mainline(), start=1):
+        move = node.move
+        turn = board.turn
+        fen_before = board.fen()
+        san = board.san(move)
+        board.push(move)
+        fen_after = board.fen()
+
+        ev = node.eval()
+        if ev is not None:
+            curr_eval = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
+        else:
+            curr_eval = prev_eval
+
+        sign = 1.0 if turn == chess.WHITE else -1.0
+        cpl = max(0.0, sign * (prev_eval - curr_eval))
+
+        moves.append({
+            "ply": ply,
+            "move_num": (ply + 1) // 2,
+            "turn": turn,
+            "side_lbl": "Blancs" if turn == chess.WHITE else "Noirs",
+            "san": san,
+            "uci": move.uci(),
+            "fen_before": fen_before,
+            "fen_after": fen_after,
+            "eval_before": prev_eval,
+            "eval_after": curr_eval,
+            "cpl": cpl,
+        })
+        prev_eval = curr_eval
+
+    return moves
+
+
+def get_best_move_for_fen(
+    fen: str, stockfish_path: str | None, time_limit: float = 0.08
+) -> tuple[str | None, str | None]:
+    """Calcule (best_uci, best_san) pour une position FEN via Stockfish."""
+    if not stockfish_path:
+        return None, None
+    board = chess.Board(fen)
+    if board.is_game_over():
+        return None, None
+    with chess.engine.SimpleEngine.popen_uci(stockfish_path) as engine:
+        info = engine.analyse(board, chess.engine.Limit(time=time_limit))
+    pv = info.get("pv")
+    if not pv:
+        return None, None
+    best_move = pv[0]
+    return best_move.uci(), board.san(best_move)
+
+
+def describe_eval(cp: float) -> str:
+    if abs(cp) < 30:
+        return "égalité"
+    side = "Blancs" if cp > 0 else "Noirs"
+    val = abs(cp)
+    if val < 100:
+        return f"léger avantage {side}"
+    if val < 250:
+        return f"avantage {side}"
+    if val < 600:
+        return f"net avantage {side}"
+    return f"avantage décisif {side}"
+
+
+def classify_move(cpl: float, is_best: bool) -> tuple[str, str, str, str]:
+    """Retourne (label, perte_txt, couleur_hex, nom_fleche) selon la qualité du coup."""
+    if is_best:
+        return "Meilleur coup joué", "", "#81B64C", "flèche verte"
+    if cpl < 50:
+        return "Bon coup", "", "#4D8CC4", "flèche bleue"
+    if cpl < 100:
+        return "Imprécision", f"-{cpl:.0f} cp", "#E6B800", "flèche jaune"
+    if cpl < 200:
+        return "Erreur", f"-{cpl:.0f} cp", "#E67E22", "flèche orange"
+    return "Gaffe", f"-{cpl:.0f} cp", "#C0392B", "flèche rouge"
+
+
+def render_move_banner(cpl: float, is_best: bool) -> None:
+    label, detail, color, _ = classify_move(cpl, is_best)
+    st.markdown(
+        f'<div class="move-banner" style="color:{color}; background:{color}1A; border-color:{color}66;">'
+        f'<span>● {label}</span><span>{detail}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_chess_board(
+    fen_after: str,
+    played_uci: str,
+    eval_cp: float = 0.0,
+    cpl: float = 0.0,
+    best_uci: str | None = None,
+    flip: bool = False,
+    size: int = 400,
+) -> None:
+    """Affiche la barre d'évaluation et le plateau après le coup (cases surlignées + flèches)."""
+    board = chess.Board(fen_after)
+    played = chess.Move.from_uci(played_uci)
+    is_best = best_uci == played_uci
+    _, _, played_color, _ = classify_move(cpl, is_best)
+
+    arrows = [chess.svg.Arrow(played.from_square, played.to_square, color=f"{played_color}E6")]
+    if best_uci and not is_best:
+        best = chess.Move.from_uci(best_uci)
+        arrows.append(chess.svg.Arrow(best.from_square, best.to_square, color="#81B64CE6"))
+
+    svg_str = chess.svg.board(
+        board,
+        lastmove=played,
+        arrows=arrows,
+        orientation=chess.BLACK if flip else chess.WHITE,
+        size=size,
+    )
+    b64 = base64.b64encode(svg_str.encode("utf-8")).decode("ascii")
+
+    white_pct = float(np.clip(cp_to_win_pct(eval_cp), 5.0, 95.0))
+    black_pct = 100.0 - white_pct
+    score_txt = f"{abs(eval_cp) / 100:.1f}"
+    white_ahead = eval_cp >= 0
+
+    if not flip:
+        top_div = f'<div class="eval-fill-black" style="height:{black_pct:.1f}%;"></div>'
+        bot_div = f'<div class="eval-fill-white" style="height:{white_pct:.1f}%;"></div>'
+        score_pos = "eval-score-bottom" if white_ahead else "eval-score-top"
+    else:
+        top_div = f'<div class="eval-fill-white" style="height:{white_pct:.1f}%;"></div>'
+        bot_div = f'<div class="eval-fill-black" style="height:{black_pct:.1f}%;"></div>'
+        score_pos = "eval-score-top" if white_ahead else "eval-score-bottom"
+
+    score_color = "#1A1D24" if white_ahead else "#F3F4F6"
+
+    st.markdown(
+        f'<div class="board-wrapper">'
+        f'  <div class="eval-bar" style="min-height:{size}px;">'
+        f'    {top_div}{bot_div}'
+        f'    <span class="eval-score {score_pos}" style="color:{score_color};">{score_txt}</span>'
+        f'  </div>'
+        f'  <img src="data:image/svg+xml;base64,{b64}" '
+        f'       style="width:{size}px; max-width:calc(100% - 38px); aspect-ratio:1/1; border-radius:8px;" />'
+        f'</div>',
+        unsafe_allow_html=True,
+    )

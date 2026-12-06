@@ -250,3 +250,58 @@ hr {
     height: 100%;
     border-radius: 999px;
 }
+
+.board-wrapper {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 10px;
+}
+.eval-bar {
+    width: 28px;
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    flex-shrink: 0;
+}
+.eval-fill-white {
+    background: #ECECEC;
+    transition: height 0.2s ease;
+}
+.eval-fill-black {
+    background: #2B2F3A;
+    transition: height 0.2s ease;
+}
+.eval-score {
+    position: absolute;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 0.66rem;
+    font-weight: 700;
+    line-height: 1;
+    pointer-events: none;
+}
+.eval-score-top {
+    top: 5px;
+}
+.eval-score-bottom {
+    bottom: 5px;
+}
+
+.move-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font-size: 0.92rem;
+    font-weight: 600;
+    margin: 8px 0 10px 0;
+    box-sizing: border-box;
+}
