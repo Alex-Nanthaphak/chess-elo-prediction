@@ -58,6 +58,7 @@ def predict_elo_from_pgn(
         raise ValueError("Aucune partie trouvée dans le PGN.")
 
     all_rows = []
+    analyzed_games = []
     tc_labels = []
     engine = None
     total = len(games)
@@ -74,7 +75,6 @@ def predict_elo_from_pgn(
                 len(nodes) < MIN_PLIES
                 or h.get("Variant", "Standard") != "Standard"
                 or h.get("Result") not in RES_MAP
-                or parse_time_control(h.get("TimeControl", ""))[3] == "Unknown"
             ):
                 skipped_count += 1
                 if progress_callback:
@@ -88,7 +88,7 @@ def predict_elo_from_pgn(
                     engine = chess.engine.SimpleEngine.popen_uci(sf_path)
                 game = annotate_with_stockfish(game, engine=engine, time_limit=time_limit)
 
-            rows = extract_features_from_game(game, game_id=idx, require_elo=False)
+            rows = extract_features_from_game(game, game_id=idx, require_elo=False, default_classical=True)
             if not rows:
                 skipped_count += 1
                 if progress_callback:
@@ -96,6 +96,17 @@ def predict_elo_from_pgn(
                 continue
 
             all_rows.extend(rows)
+            tc_raw = h.get("TimeControl", "?")
+            cat_lbl = rows[0]["time_category"]
+            cadence_lbl = f"{cat_lbl} ({tc_raw})" if tc_raw and tc_raw not in ("-", "?") and "/" not in tc_raw else cat_lbl
+            analyzed_games.append({
+                "game_id": idx,
+                "white": h.get("White", "Unknown"),
+                "black": h.get("Black", "Unknown"),
+                "cadence": cadence_lbl,
+                "result": h.get("Result", "*"),
+                "pgn": str(game),
+            })
             tc_labels.extend([h.get("TimeControl", "?")] * 2)
             if progress_callback:
                 progress_callback(idx, total, skipped_count)
@@ -112,7 +123,10 @@ def predict_elo_from_pgn(
 
     games_summary = pd.DataFrame({
         "Partie": df_games["game_id"],
-        "Cadence": [f"{cat} ({tc})" for cat, tc in zip(df_games["time_category"], tc_labels)],
+        "Cadence": [
+            f"{cat} ({tc})" if tc and tc not in ("-", "?") and "/" not in tc else cat
+            for cat, tc in zip(df_games["time_category"], tc_labels)
+        ],
         "Camp": df_games["color"],
         "Joueur": df_games["player_name"],
         "Résultat": df_games["result_score"].map(RESULT_LABELS),
@@ -137,6 +151,7 @@ def predict_elo_from_pgn(
         "df_profiles": df_profiles,
         "n_analyzed": len(all_rows) // 2,
         "n_skipped": skipped_count,
+        "analyzed_games": analyzed_games
     }
 
 
@@ -159,7 +174,7 @@ if __name__ == "__main__":
     n_ok, n_skip = res["n_analyzed"], res["n_skipped"]
     print(f"\n{n_ok} {'partie analysée' if n_ok <= 1 else 'parties analysées'}.")
     if n_skip > 0:
-        print(f"{n_skip} {'partie ignorée' if n_skip == 1 else 'parties ignorées'} (moins de 10 coups, variante non standard ou cadence non reconnue).")
+        print(f"{n_skip} {'partie ignorée' if n_skip == 1 else 'parties ignorées'} (moins de 10 coups ou variante non standard).")
 
     profiles = res["profiles_summary"]
     for cat in CADENCE_ORDER:

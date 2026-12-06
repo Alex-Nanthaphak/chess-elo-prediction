@@ -22,15 +22,18 @@ def mean_nan(values) -> float:
     return float(np.mean(values)) if values else np.nan
 
 
-def parse_time_control(tc_str: str):
-    if not tc_str or tc_str == "-" or "/" in tc_str:
-        return np.nan, np.nan, np.nan, "Unknown"
+def parse_time_control(tc_str: str | None, default_classical: bool = False):
+    fallback = (1800, 0, 1800, "Classique") if default_classical else (np.nan, np.nan, np.nan, "Unknown")
+    tc = (tc_str or "").strip()
+
+    if not tc or tc in ("-", "?") or "/" in tc:
+        return fallback
     try:
-        parts = tc_str.split("+")
+        parts = tc.split("+")
         base_s = int(parts[0])
         inc_s = int(parts[1]) if len(parts) > 1 else 0
     except ValueError:
-        return np.nan, np.nan, np.nan, "Unknown"
+        return fallback
 
     dur = base_s + 40 * inc_s
     if dur < 180:
@@ -58,7 +61,7 @@ def count_material(board: chess.Board, color: bool) -> int:
     return sum(len(board.pieces(pt, color)) * v for pt, v in PIECE_VALUES.items())
 
 
-def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_elo: bool = True):
+def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_elo: bool = True, default_classical: bool = False):
     """Extrait les variables tabulaires d'une partie pour les Blancs et les Noirs."""
     h = game.headers
     if h.get("Variant", "Standard") != "Standard" or h.get("Result") not in RES_MAP:
@@ -74,7 +77,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
         if "?" in rating_diffs or not all(400 <= e <= 3200 for e in elos.values()):
             return None
 
-    base_t, inc, _, cat = parse_time_control(h.get("TimeControl", ""))
+    base_t, inc, _, cat = parse_time_control(h.get("TimeControl", ""), default_classical=default_classical)
     if cat == "Unknown":
         return None
 
@@ -181,6 +184,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "acpl_opening": mean_nan(s["open"]),
             "acpl_middlegame": mean_nan(s["mid"]),
             "acpl_endgame": mean_nan(s["end"]),
+            "cpl_std": float(np.std(s["cpls"])) if len(s["cpls"]) > 1 else np.nan,
             "avg_win_pct_loss": mean_nan(s["win"]),
             "accuracy_pct": mean_nan(s["accs"]),
             "blunder_rate": s["blunders"] / n_e,
@@ -201,7 +205,7 @@ def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = Tru
     num_cols = [
         "base_time", "increment", "result_score", "total_plies", "mat_end_diff",
         "did_castle", "castle_ply", "acpl", "acpl_opening", "acpl_middlegame",
-        "acpl_endgame", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
+        "acpl_endgame", "cpl_std", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
         "mistake_rate", "inaccuracy_rate", "eval_volatility", "avg_time_per_move",
         "std_time_per_move", "opening_time_avg", "time_trouble_rate", "final_clock_ratio",
     ]
