@@ -97,3 +97,156 @@ h1 {
 hr {
     margin: 0.9rem 0 !important;
 }
+
+
+.app-title {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 0.35rem;
+}
+.app-title img {
+    width: 42px;
+    height: 42px;
+    object-fit: contain;
+}
+.app-title h1 {
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+.sf-badge {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.88rem;
+    color: #C8D1C4;
+    background: rgba(129, 182, 76, 0.12);
+    border: 1px solid rgba(129, 182, 76, 0.35);
+    border-radius: 8px;
+    padding: 6px 12px;
+    margin: 4px 0 12px 0;
+}
+.sf-badge-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: #81B64C;
+    display: inline-block;
+}
+
+.profile-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 6px 0 12px 0;
+}
+.profile-header h3 {
+    margin: 0;
+    padding: 0;
+}
+.rel-badge {
+    font-size: 0.84rem;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: 999px;
+    padding: 4px 12px;
+    border: 1px solid transparent;
+}
+
+.chart-card {
+    background: #1A1D24;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 10px 12px;
+    height: 340px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+}
+.chart-card img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.fut-card {
+    background: #1A1D24;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 14px 18px;
+    color: #E0E0E0;
+    height: 340px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+.fut-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    padding-bottom: 8px;
+}
+.fut-subtitle {
+    font-size: 0.78rem;
+    color: #9CA3AF;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+.fut-overall {
+    font-size: 1.65rem;
+    font-weight: 800;
+    color: #81B64C;
+    line-height: 1.1;
+}
+.fut-overall span {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #A7A6A2;
+}
+.fut-cadence {
+    font-size: 0.85rem;
+    color: #A7A6A2;
+}
+.fut-stat {
+    margin-bottom: 7px;
+}
+.fut-stat:last-child {
+    margin-bottom: 0;
+}
+.fut-stat-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.84rem;
+    margin-bottom: 3px;
+}
+.fut-label {
+    color: #D1D5DB;
+}
+.fut-label-muted {
+    color: #9CA3AF;
+}
+.fut-empty {
+    color: #6B7280;
+    font-style: italic;
+}
+.fut-bar-track {
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+.fut-bar-empty {
+    height: 7px;
+    border-radius: 999px;
+    border: 1px dashed #4B5563;
+}
+.fut-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+}
