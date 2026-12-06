@@ -85,3 +85,15 @@ div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-t
     background-color: rgba(59, 130, 246, 0.18) !important;
     border-color: #60A5FA !important;
 }
+
+
+/* Supprime la marge interne supplémentaire du titre principal */
+h1 {
+    padding-top: 0 !important;
+    margin-top: 0 !important;
+}
+
+/* Resserre l'espace vertical autour de st.divider() */
+hr {
+    margin: 0.9rem 0 !important;
+}

@@ -1,5 +1,7 @@
+import base64
 import io
 import os
+import re
 
 import joblib
 import matplotlib.pyplot as plt
@@ -17,6 +19,65 @@ from pathlib import Path
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
+STOCKFISH_BIN = (
+    STOCKFISH_PATH
+    or ("/usr/games/stockfish" if os.path.exists("/usr/games/stockfish") else None)
+)
+
+CADENCE_ICONS = {
+    "Bullet": "🚀",
+    "Blitz": "⚡",
+    "Rapide": "🕒",
+    "Classique": "⏳",
+}
+
+CARD_HEIGHT = 340
+CHART_BG = "#1A1D24"
+TEXT_COLOR = "#E0E0E0"
+MUTED_COLOR = "#8B949E"
+
+SHAP_CONFIG = {
+    "accuracy_pct_mean":      ("Précision moyenne", "{:.1f} %"),
+    "accuracy_pct_std":       ("Variabilité de la précision", "{:.1f} pts"),
+    "acpl_mean":              ("ACPL moyen", "{:.1f}"),
+    "acpl_median":            ("ACPL médian", "{:.1f}"),
+    "acpl_std":               ("Variabilité ACPL", "{:.1f}"),
+    "acpl_opening_mean":      ("ACPL en ouverture", "{:.1f}"),
+    "acpl_opening_std":       ("Variabilité ACPL en ouverture", "{:.1f}"),
+    "acpl_middlegame_mean":   ("ACPL en milieu de jeu", "{:.1f}"),
+    "acpl_endgame_mean":      ("ACPL en finale", "{:.1f}"),
+    "avg_win_pct_loss_mean":  ("Perte moy. chances de gain / coup", "{:.1f} %"),
+    "blunder_rate_mean":      ("Taux de gaffes", "{:.1%}"),
+    "blunder_rate_std":       ("Variabilité taux de gaffes", "pts_pct"),
+    "mistake_rate_mean":      ("Taux d'erreurs", "{:.1%}"),
+    "inaccuracy_rate_mean":   ("Taux d'imprécisions", "{:.1%}"),
+    "eval_volatility_mean":   ("Volatilité de la position", "{:.0f} cp"),
+    "result_score_mean":      ("Score moyen", "{:.2f}"),
+    "mat_end_diff_mean":      ("Écart matériel final", "{:+.1f}"),
+    "did_castle_mean":        ("Taux de roque", "{:.0%}"),
+    "castle_ply_mean":        ("Coup moyen du roque", "move_num"),
+    "total_plies_mean":       ("Longueur moyenne", "moves"),
+    "total_plies_std":        ("Variabilité de la longueur", "moves"),
+    "base_time_mean":         ("Temps initial", "{:.0f} s"),
+    "increment_mean":         ("Incrément par coup", "{:.0f} s"),
+    "avg_time_per_move_mean": ("Temps moyen par coup", "{:.1f} s"),
+    "avg_time_per_move_std":  ("Variabilité temps par coup", "{:.1f} s"),
+    "std_time_per_move_mean": ("Variabilité temps intra-partie", "{:.1f} s"),
+    "opening_time_avg_mean":  ("Temps moyen en ouverture", "{:.1f} s"),
+    "time_trouble_rate_mean": ("Coups joués en zeitnot", "{:.1%}"),
+    "final_clock_ratio_mean": ("Temps restant en fin de partie", "{:.1%}"),
+    "eco_diversity":          ("Diversité des ouvertures", "{:.0%}"),
+    "top_eco_code":           ("Ouverture favorite", "~{:.0f} Elo"),
+    "term_rate_Abandon":      ("Fins par abandon", "{:.1%}"),
+    "term_rate_Échec et mat": ("Fins par échec et mat", "{:.1%}"),
+    "term_rate_Nulle":        ("Parties nulles", "{:.1%}"),
+    "term_rate_Temps écoulé": ("Fins au temps", "{:.1%}"),
+    "time_category_Bullet":   ("Cadence : Bullet", "bool"),
+    "time_category_Blitz":    ("Cadence : Blitz", "bool"),
+    "time_category_Rapide":   ("Cadence : Rapide", "bool"),
+    "time_category_Classique":("Cadence : Classique", "bool"),
+}
+
 def load_css(path: Path) -> None:
     st.markdown(f"<style>{path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
@@ -24,14 +85,10 @@ def load_css(path: Path) -> None:
 def load_demo_pgn(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
-st.set_page_config(page_title="Prédiction du classement Elo aux échecs", page_icon="♟️", layout="wide")
+st.set_page_config(page_title="Prédiction du classement Elo aux échecs", page_icon=str(ASSETS_DIR / "knight.png"), layout="wide")
 
 load_css(ASSETS_DIR / "style.css")
 
-STOCKFISH_BIN = (
-    STOCKFISH_PATH
-    or ("/usr/games/stockfish" if os.path.exists("/usr/games/stockfish") else None)
-)
 
 def fetch_lichess_pgn(username: str, max_games: int = 10) -> str:
     clean_user = username.strip()
@@ -94,12 +151,6 @@ def _update_progress(idx: int, total: int, n_skip: int):
     suffix = f" | {skip_label}" if n_skip > 0 else ""
     progress.progress(idx / total, text=f"Partie {idx}/{total} traitée{suffix}")
 
-CADENCE_ICONS = {
-    "Bullet": "🚀",
-    "Blitz": "⚡",
-    "Rapide": "🕒",
-    "Classique": "⏳",
-}
 
 def format_cadence(cat: str) -> str:
     cat_str = str(cat).strip()
@@ -109,11 +160,80 @@ def format_cadence(cat: str) -> str:
             return f"{icon} {cat_str}"
     return cat_str
 
+def _highlight_main(row: pd.Series, main_player: str | None) -> list[str]:
+    if main_player and row["Joueur"] == main_player:
+        return ["background-color: rgba(129, 182, 76, 0.18); font-weight: 600;"] * len(row)
+    return [""] * len(row)
+
+def format_readable_cadence(cadence_val: str) -> str:
+    txt = str(cadence_val).strip()
+
+    def _convert_tc(match: re.Match) -> str:
+        base_s = int(match.group(1))
+        inc_s = int(match.group(2) or 0)
+        if base_s >= 60:
+            mins, secs = divmod(base_s, 60)
+            base_lbl = f"{mins} min" if secs == 0 else f"{mins}m{secs:02d}"
+        else:
+            base_lbl = f"{base_s} s"
+        return f"{base_lbl} + {inc_s}s" if inc_s > 0 else base_lbl
+
+    converted = re.sub(r"\b(\d+)(?:\+(\d+))?\b", _convert_tc, txt)
+    return format_cadence(converted)
+
+def build_unified_games_table(games_summary: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for game_id, grp in games_summary.groupby("Partie", sort=False):
+        white_rows = grp[grp["Camp"].astype(str).str.lower().str.contains("blanc|white|♔|⚪")]
+        black_rows = grp[grp["Camp"].astype(str).str.lower().str.contains("noir|black|♚|⚫")]
+
+        w = white_rows.iloc[0] if not white_rows.empty else grp.iloc[0]
+        b = black_rows.iloc[0] if not black_rows.empty else (grp.iloc[1] if len(grp) > 1 else None)
+
+        res_w = str(w["Résultat"]).strip().lower()
+        if res_w in ("1-0", "0-1", "1/2-1/2", "½-½"):
+            score = str(w["Résultat"]).strip()
+        elif "victoire" in res_w or res_w in ("1", "1.0", "win"):
+            score = "1 - 0"
+        elif "défaite" in res_w or "defaite" in res_w or res_w in ("0", "0.0", "loss"):
+            score = "0 - 1"
+        else:
+            score = "½ - ½"
+
+        rows.append({
+            "Partie": int(game_id),
+            "Cadence": format_readable_cadence(w["Cadence"]),
+            "Blancs": w["Joueur"],
+            "Score": score,
+            "Noirs": b["Joueur"] if b is not None else "—",
+            "Préc. B (%)": w["Précision (%)"],
+            "Préc. N (%)": b["Précision (%)"] if b is not None else np.nan,
+            "ACPL B": w["ACPL"],
+            "ACPL N": b["ACPL"] if b is not None else np.nan,
+        })
+    return pd.DataFrame(rows)
+
 def _sync_from_profil():
     st.session_state["sel_shap"] = st.session_state["sel_profil"]
 
 def _sync_from_shap():
     st.session_state["sel_profil"] = st.session_state["sel_shap"]
+
+
+def render_chart_card(png_bytes: bytes, height: int = CARD_HEIGHT):
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    st.markdown(
+        f"""
+        <div style="background:{CHART_BG}; border:1px solid rgba(255,255,255,0.12);
+                    border-radius:12px; padding:10px 12px; height:{height}px;
+                    display:flex; align-items:center; justify-content:center;
+                    box-sizing:border-box;">
+            <img src="data:image/png;base64,{b64}"
+                 style="max-width:100%; max-height:100%; object-fit:contain;" />
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 def estimate_reliability(row_sel: pd.Series) -> tuple[str, int, str]:
     n_g = int(row_sel["n_games"])
@@ -131,8 +251,6 @@ def estimate_reliability(row_sel: pd.Series) -> tuple[str, int, str]:
 
 
 def render_profile_metrics(row_sel: pd.Series):
-    n_g = int(row_sel["n_games"])
-    games_lbl = "1 partie" if n_g == 1 else f"{n_g} parties"
     rel_label, margin, rel_color = estimate_reliability(row_sel)
     elo = int(row_sel["Elo prédit"])
 
@@ -141,7 +259,7 @@ def render_profile_metrics(row_sel: pd.Series):
         <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
                     gap:10px; margin:6px 0 12px 0;">
             <h3 style="margin:0; padding:0;">
-                {row_sel['player_name']}\u00A0|\u00A0{row_sel['time_category']} ({games_lbl})
+                {row_sel['player_name']}
             </h3>
             <span style="font-size:0.84rem; color:{rel_color}; font-weight:600;
                          background:rgba(255,255,255,0.04); border:1px solid {rel_color}55;
@@ -165,9 +283,124 @@ def render_profile_metrics(row_sel: pd.Series):
     with m3.container(border=True):
         st.metric("ACPL moyen", f"{row_sel['acpl_mean']:.1f}")
 
-CHART_BG = "#1A1D24"
-TEXT_COLOR = "#E0E0E0"
-MUTED_COLOR = "#8B949E"
+def _exp_score(val, k: float, peak: float = 99.0) -> int | None:
+    if pd.isna(val):
+        return None
+    score = peak * np.exp(-k * max(float(val), 0.0))
+    return int(np.clip(round(score), 1, 99))
+
+
+def compute_solidity_score(row_sel: pd.Series) -> int | None:
+    b = row_sel.get("blunder_rate_mean")
+    m = row_sel.get("mistake_rate_mean")
+    i = row_sel.get("inaccuracy_rate_mean")
+    if pd.isna(b) or pd.isna(m) or pd.isna(i):
+        return None
+    scale = 0.01 if max(b, m, i) > 1.0 else 1.0
+    weighted_err = (3.0 * b + 1.5 * m + 0.5 * i) * scale
+    return _exp_score(weighted_err, k=1.2)
+
+
+def compute_time_management_score(row_sel: pd.Series) -> int | None:
+    avg_t = row_sel.get("avg_time_per_move_mean")
+    base_t = row_sel.get("base_time_mean")
+    inc_t = row_sel.get("increment_mean")
+    acpl = row_sel.get("acpl_mean")
+    zt = row_sel.get("time_trouble_rate_mean")
+
+    if pd.isna(avg_t) or pd.isna(base_t):
+        return None
+
+    budget_per_move = max(float(base_t) / 40.0 + (0.0 if pd.isna(inc_t) else float(inc_t)), 1.0)
+    pace = float(avg_t) / budget_per_move
+    zt = 0.0 if pd.isna(zt) else float(np.clip(zt, 0.0, 1.0))
+    acpl_val = 50.0 if pd.isna(acpl) else max(float(acpl), 0.0)
+
+    slow_penalty = 1.4 * max(0.0, pace - 0.95) ** 2
+    rush_factor = max(0.0, 0.65 - pace)
+    rush_penalty = 2.0 * rush_factor * (acpl_val / 100.0)
+    quality_penalty = 0.003 * acpl_val
+    zt_penalty = 2.0 * zt
+
+    score = 99.0 * np.exp(-(slow_penalty + rush_penalty + quality_penalty + zt_penalty))
+    return int(np.clip(round(score), 1, 99))
+
+
+def compute_regularity_score(row_sel: pd.Series) -> int | None:
+    return _exp_score(row_sel.get("cpl_std_mean"), k=0.0045)
+
+
+def _bar_color_99(score: int) -> str:
+    if score >= 75:
+        return "#81B64C"
+    if score >= 50:
+        return "#4D8CC4"
+    return "#E6B800"
+
+
+def render_profile_card_99(row_sel: pd.Series):
+    stats = [
+        ("Ouverture", _exp_score(row_sel.get("acpl_opening_mean"), k=0.0125), "Non atteinte"),
+        ("Milieu de jeu", _exp_score(row_sel.get("acpl_middlegame_mean"), k=0.010), "Non atteinte"),
+        ("Finale", _exp_score(row_sel.get("acpl_endgame_mean"), k=0.009), "Non atteinte"),
+        ("Solidité", compute_solidity_score(row_sel), "Indisponible"),
+        ("Régularité", compute_regularity_score(row_sel), "Partie courte"),
+        ("Gestion du temps", compute_time_management_score(row_sel), "Sans pendules"),
+    ]
+
+    valid_scores = [s for _, s, _ in stats if s is not None]
+    overall = int(round(np.mean(valid_scores))) if valid_scores else 50
+
+    rows_html = []
+    for label, score, empty_txt in stats:
+        if score is None:
+            rows_html.append(
+                f"<div style='margin-bottom:10px;'>"
+                f"  <div style='display:flex; justify-content:space-between; font-size:0.84rem; margin-bottom:4px;'>"
+                f"    <span style='color:#9CA3AF;'>{label}</span>"
+                f"    <span style='color:#6B7280; font-style:italic;'>{empty_txt}</span>"
+                f"  </div>"
+                f"  <div style='height:7px; border-radius:999px; border:1px dashed #4B5563;'></div>"
+                f"</div>"
+            )
+        else:
+            color = _bar_color_99(score)
+            rows_html.append(
+                f"<div style='margin-bottom:10px;'>"
+                f"  <div style='display:flex; justify-content:space-between; font-size:0.84rem; margin-bottom:4px;'>"
+                f"    <span style='color:#D1D5DB;'>{label}</span>"
+                f"    <strong style='color:#FFFFFF;'>{score}</strong>"
+                f"  </div>"
+                f"  <div style='height:7px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden;'>"
+                f"    <div style='width:{score}%; height:100%; background:{color}; border-radius:999px;'></div>"
+                f"  </div>"
+                f"</div>"
+            )
+
+    st.markdown(
+        f"""
+        <div style="background:{CHART_BG}; border:1px solid rgba(255,255,255,0.12);
+                    border-radius:12px; padding:14px 18px; color:#E0E0E0;
+                    height:{CARD_HEIGHT}px; box-sizing:border-box;
+                    display:flex; flex-direction:column; justify-content:space-between;">
+            <div style="display:flex; justify-content:space-between; align-items:baseline;
+                        border-bottom:1px solid rgba(255,255,255,0.10); padding-bottom:8px;">
+                <div>
+                    <div style="font-size:0.78rem; color:#9CA3AF; text-transform:uppercase; letter-spacing:0.04em;">
+                        Note globale
+                    </div>
+                    <div style="font-size:1.65rem; font-weight:800; color:#81B64C; line-height:1.1;">
+                        {overall} <span style="font-size:0.9rem; font-weight:600; color:#A7A6A2;">/ 99</span>
+                    </div>
+                </div>
+                <span style="font-size:0.85rem; color:#A7A6A2;">{format_cadence(row_sel['time_category'])}</span>
+            </div>
+            <div>{''.join(rows_html)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
 def fig_to_png(fig, dpi: int = 300, bg_color: str | None = CHART_BG):
     buf = io.BytesIO()
@@ -205,6 +438,10 @@ def format_shap_value(fmt: str, val: float) -> str:
         return "Oui" if val >= 0.5 else "Non"
     if fmt == "pts_pct":
         return f"{val * 100:.1f} pts"
+    if fmt == "moves":
+        return f"{val / 2:.1f} coups"
+    if fmt == "move_num":
+        return f"{val / 2:.1f}"
     text = fmt.format(val)
     return text.replace("%", " %") if fmt.endswith("%}") else text
 
@@ -283,48 +520,6 @@ def plot_shap_waterfall(
     ax.grid(axis="x", color=MUTED_COLOR, alpha=0.15, zorder=0)
     plt.tight_layout()
     return fig
-
-SHAP_CONFIG = {
-    "accuracy_pct_mean":      ("Précision moyenne", "{:.1f} %"),
-    "accuracy_pct_std":       ("Variabilité de la précision", "{:.1f} pts"),
-    "acpl_mean":              ("ACPL moyen", "{:.1f}"),
-    "acpl_median":            ("ACPL médian", "{:.1f}"),
-    "acpl_std":               ("Variabilité ACPL", "{:.1f}"),
-    "acpl_opening_mean":      ("ACPL en ouverture", "{:.1f}"),
-    "acpl_opening_std":       ("Variabilité ACPL (ouverture)", "{:.1f}"),
-    "acpl_middlegame_mean":   ("ACPL en milieu de jeu", "{:.1f}"),
-    "acpl_endgame_mean":      ("ACPL en finale", "{:.1f}"),
-    "avg_win_pct_loss_mean":  ("Perte moy. chances de gain / coup", "{:.1f} %"),
-    "blunder_rate_mean":      ("Taux de gaffes", "{:.1%}"),
-    "blunder_rate_std":       ("Variabilité taux de gaffes", "pts_pct"),
-    "mistake_rate_mean":      ("Taux d'erreurs", "{:.1%}"),
-    "inaccuracy_rate_mean":   ("Taux d'imprécisions", "{:.1%}"),
-    "eval_volatility_mean":   ("Volatilité de la position", "{:.0f} cp"),
-    "result_score_mean":      ("Score moyen (0-1)", "{:.2f}"),
-    "mat_end_diff_mean":      ("Écart matériel final", "{:+.1f}"),
-    "did_castle_mean":        ("Taux de roque", "{:.0%}"),
-    "castle_ply_mean":        ("Demi-coup moyen du roque", "{:.1f}"),
-    "total_plies_mean":       ("Longueur moy. (demi-coups)", "{:.1f}"),
-    "total_plies_std":        ("Variabilité de la longueur", "{:.1f}"),
-    "base_time_mean":         ("Temps initial", "{:.0f} s"),
-    "increment_mean":         ("Incrément par coup", "{:.0f} s"),
-    "avg_time_per_move_mean": ("Temps moyen par coup", "{:.1f} s"),
-    "avg_time_per_move_std":  ("Variabilité temps par coup", "{:.1f} s"),
-    "std_time_per_move_mean": ("Variabilité temps intra-partie", "{:.1f} s"),
-    "opening_time_avg_mean":  ("Temps moyen en ouverture", "{:.1f} s"),
-    "time_trouble_rate_mean": ("Coups joués en zeitnot", "{:.1%}"),
-    "final_clock_ratio_mean": ("Temps restant en fin de partie", "{:.1%}"),
-    "eco_diversity":          ("Diversité des ouvertures", "{:.0%}"),
-    "top_eco_code":           ("Ouverture favorite (ECO)", "~{:.0f} Elo"),
-    "term_rate_Abandon":      ("Fins par abandon", "{:.1%}"),
-    "term_rate_Échec et mat": ("Fins par échec et mat", "{:.1%}"),
-    "term_rate_Nulle":        ("Parties nulles", "{:.1%}"),
-    "term_rate_Temps écoulé": ("Fins au temps", "{:.1%}"),
-    "time_category_Bullet":   ("Cadence : Bullet", "bool"),
-    "time_category_Blitz":    ("Cadence : Blitz", "bool"),
-    "time_category_Rapide":   ("Cadence : Rapide", "bool"),
-    "time_category_Classique":("Cadence : Classique", "bool"),
-}
 
 
 @st.cache_resource
@@ -465,8 +660,11 @@ if run_clicked or demo_clicked:
         analysis_ok = True
         st.session_state["run_id"] = st.session_state.get("run_id", 0) + 1
         st.session_state["plot_cache"] = {}
-        st.session_state["sel_profil"] = 0
-        st.session_state["sel_shap"] = 0
+        st.session_state.pop("sel_profil", None)
+        st.session_state.pop("sel_shap", None)
+        st.session_state["imported_user"] = (
+            api_user.strip().lower() if (not demo_clicked and api_user.strip()) else None
+        )
     except Exception as e:
         st.session_state.pop("results", None)
         st.error(str(e))
@@ -497,12 +695,13 @@ if has_results:
 
     n_profiles = len(df_profiles)
     if n_profiles > 0:
+        default_idx = int(
+            df_profiles.sort_values(["n_games", "Elo prédit"], ascending=[False, False]).index[0]
+        )
         for key in ("sel_profil", "sel_shap"):
-            val = st.session_state.get(key, 0)
+            val = st.session_state.get(key)
             if not isinstance(val, int) or not (0 <= val < n_profiles):
-                st.session_state[key] = 0
-        st.session_state.setdefault("sel_profil", 0)
-        st.session_state.setdefault("sel_shap", 0)
+                st.session_state[key] = default_idx
 
     analyzed_txt = "1 partie analysée" if n_analyzed == 1 else f"{n_analyzed} parties analysées"
     if n_skipped > 0:
@@ -515,6 +714,7 @@ if has_results:
 
     # Onglet Classement prédit
     with tab_rank:
+        imported_user = st.session_state.get("imported_user")
         present_cats = [c for c in CADENCE_ORDER if c in profiles_summary["Cadence"].values]
         if present_cats:
             cols = st.columns(min(len(present_cats), 2))
@@ -525,9 +725,22 @@ if has_results:
                     .sort_values(["Elo prédit", "Parties"], ascending=[False, False])
                     [["Joueur", "Elo prédit", "Parties", "Précision moy. (%)", "ACPL moyen"]]
                 )
+
+                main_player = None
+                if imported_user:
+                    matches = sub.loc[sub["Joueur"].str.lower() == imported_user, "Joueur"]
+                    if not matches.empty:
+                        main_player = matches.iloc[0]
+                elif len(sub) > 1:
+                    max_games = sub["Parties"].max()
+                    top_players = sub.loc[sub["Parties"] == max_games, "Joueur"]
+                    if len(top_players) == 1:
+                        main_player = top_players.iloc[0]
+
                 styled_sub = (
                     sub.round({"Précision moy. (%)": 1, "ACPL moyen": 1})
-                    .style.set_properties(subset=["Elo prédit"], **{"font-weight": "bold"})
+                    .style.apply(_highlight_main, axis=1, main_player=main_player)
+                    .set_properties(subset=["Elo prédit"], **{"font-weight": "bold"})
                     .format({
                         "Elo prédit": "{:.0f}",
                         "Précision moy. (%)": "{:.1f}",
@@ -552,25 +765,19 @@ if has_results:
             else f"Voir le détail des {n_analyzed} parties analysées"
         )
         with st.expander(expander_title):
-            grouped_games = list(games_summary.groupby("Partie", sort=False))
-            n_cols = 2
-
-            for start in range(0, len(grouped_games), n_cols):
-                cols = st.columns(n_cols)
-                for col, (game_id, grp) in zip(cols, grouped_games[start : start + n_cols]):
-                    cadence = grp["Cadence"].iloc[0]
-                    tbl = grp[["Camp", "Joueur", "Résultat", "Précision (%)", "ACPL"]]
-                    with col:
-                        st.markdown(f"**Partie #{game_id} - {format_cadence(cadence)}**")
-                        st.dataframe(
-                            tbl,
-                            hide_index=True,
-                            use_container_width=True,
-                            column_config={
-                                "Précision (%)": st.column_config.NumberColumn(format="%.1f"),
-                                "ACPL": st.column_config.NumberColumn(format="%.1f"),
-                            },
-                        )
+            unified_games = build_unified_games_table(games_summary)
+            st.dataframe(
+                unified_games,
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Partie": st.column_config.NumberColumn(format="#%d"),
+                    "Préc. B (%)": st.column_config.NumberColumn(format="%.1f"),
+                    "Préc. N (%)": st.column_config.NumberColumn(format="%.1f"),
+                    "ACPL B": st.column_config.NumberColumn(format="%.1f"),
+                    "ACPL N": st.column_config.NumberColumn(format="%.1f"),
+                },
+            )
 
     options = [
         f"{format_cadence(r['time_category'])}\u00A0 | \u00A0{r['player_name']} ({r['n_games']} {'partie' if r['n_games'] == 1 else 'parties'} - Elo prédit : {r['Elo prédit']})"
@@ -603,7 +810,7 @@ if has_results:
                 colors1 = [p[2] if pd.notna(p[1]) else "#4B5563" for p in phases]
                 ymax1 = max(max(vals1, default=0.0) * 1.25, 20.0)
 
-                fig1, ax1 = plt.subplots(figsize=(5.5, 3.8))
+                fig1, ax1 = plt.subplots(figsize=(5.0, 4.0))
                 bars1 = ax1.bar(labels1, vals1, color=colors1, width=0.58)
                 for idx_b, (bar, (_, raw_val, _)) in enumerate(zip(bars1, phases)):
                     x_center = bar.get_x() + bar.get_width() / 2
@@ -639,7 +846,7 @@ if has_results:
                 err_pct = {k: v * scale for k, v in err_rates.items()}
                 ymax2 = max(max(err_pct.values(), default=10.0) * 1.25, 5.0)
 
-                fig2, ax2 = plt.subplots(figsize=(5.5, 3.8))
+                fig2, ax2 = plt.subplots(figsize=(5.0, 4.0))
                 bars2 = ax2.bar(
                     err_pct.keys(),
                     err_pct.values(),
@@ -656,11 +863,13 @@ if has_results:
                 plot_cache[cache_key] = (png1, png2)
 
             png1, png2 = plot_cache[cache_key]
-            col_g1, col_g2 = st.columns(2)
+            col_card, col_g1, col_g2 = st.columns([0.9, 1.15, 1.15])
+            with col_card:
+                render_profile_card_99(row_sel)
             with col_g1:
-                st.image(png1, use_container_width=True)
+                render_chart_card(png2)
             with col_g2:
-                st.image(png2, use_container_width=True)
+                render_chart_card(png1)
 
     # Onglet Facteurs clés (SHAP)
     with tab_shap:
@@ -707,9 +916,9 @@ if has_results:
 
             shap_png, base_elo, pred_elo = plot_cache[cache_key]
             st.caption(
-                f"En partant de l'Elo moyen de référence ($E[f(X)] \\approx {base_elo}$), "
+                f"En partant de l'Elo moyen de référence en bas ($E[f(X)] = {base_elo}$), "
                 f"les barres rouges tirent l'Elo prédit vers le haut et les barres bleues le tirent vers le bas, "
-                f"jusqu'à la prédiction finale ($f(x) \\approx {pred_elo}$)."
+                f"jusqu'à la prédiction finale en haut ($f(x) = {pred_elo}$)."
             )
 
             col_shap, _ = st.columns([1.6, 0.4])
