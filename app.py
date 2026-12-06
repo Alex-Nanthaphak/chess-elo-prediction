@@ -28,6 +28,8 @@ from src.ui import (
     render_app_title,
     render_chart_card,
     render_chess_board,
+    render_metric_card,
+    render_tooltip_label,
     render_move_banner,
     render_profile_card_99,
     render_profile_metrics,
@@ -138,13 +140,17 @@ st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un mê
 
 with st.sidebar:
     st.header("Paramètres")
-    sf_time = st.slider(
+    render_tooltip_label(
         "Temps d'analyse de Stockfish (s/coup)",
+        "Plus élevé = analyse plus fine, mais plus lente.",
+    )
+    sf_time = st.slider(
+        "Temps d'analyse Stockfish (s / coup)",
         min_value=0.01,
         max_value=0.20,
         value=0.05,
         step=0.01,
-        help="Plus élevé = évaluation plus fine, mais plus lente.",
+        label_visibility="collapsed",
     )
     if STOCKFISH_BIN and os.path.exists(STOCKFISH_BIN):
         sf_path = STOCKFISH_BIN
@@ -180,7 +186,8 @@ with st.expander(expander_label, expanded=not has_results):
     tab_api, tab_upload, tab_paste = st.tabs(
         ["Importer via un pseudo", "Importer des fichiers", "Coller un texte PGN"]
     )
-    pgn_input = ""
+    upload_pgn = ""
+    paste_pgn = ""
 
     with tab_api:
         c1, c2, c3 = st.columns([1.2, 2, 1.3])
@@ -189,6 +196,21 @@ with st.expander(expander_label, expanded=not has_results):
         api_max = c3.number_input("Dernières parties", min_value=1, max_value=20, value=5)
         st.caption("Appuyez sur **Entrée** après avoir saisi le pseudo pour activer le bouton de prédiction.")
 
+        col_run, col_demo = st.columns([2, 1])
+        run_api = col_run.button(
+            "Prédire le classement Elo",
+            type="primary",
+            use_container_width=True,
+            disabled=not api_user.strip(),
+            key="run_api",
+        )
+        demo_api = col_demo.button(
+            "Tester avec un exemple",
+            icon=":material/auto_awesome:",
+            use_container_width=True,
+            key="demo_api",
+        )
+
     with tab_upload:
         uploaded_files = st.file_uploader(
             "Choisissez un ou plusieurs fichiers (.pgn, .txt)",
@@ -196,33 +218,49 @@ with st.expander(expander_label, expanded=not has_results):
             accept_multiple_files=True,
         )
         if uploaded_files:
-            pgn_input = "\n\n".join(
+            upload_pgn = "\n\n".join(
                 f.getvalue().decode("utf-8", errors="replace") for f in uploaded_files
             )
+
+        col_run, col_demo = st.columns([2, 1])
+        run_upload = col_run.button(
+            "Prédire le classement Elo",
+            type="primary",
+            use_container_width=True,
+            disabled=not upload_pgn.strip(),
+            key="run_upload",
+        )
+        demo_upload = col_demo.button(
+            "Tester avec un exemple",
+            icon=":material/auto_awesome:",
+            use_container_width=True,
+            key="demo_upload",
+        )
 
     with tab_paste:
         pasted = st.text_area("Collez le contenu PGN ici", height=180)
         st.caption("Cliquez en dehors de la zone (ou appuyez sur **Ctrl + Entrée**) pour activer le bouton de prédiction.")
         if pasted.strip():
-            pgn_input = pasted
+            paste_pgn = pasted
 
-    has_input = bool(pgn_input.strip() or api_user.strip())
-    col_run, col_demo = st.columns([2, 1])
-    with col_run:
-        run_clicked = st.button(
+        col_run, col_demo = st.columns([2, 1])
+        run_paste = col_run.button(
             "Prédire le classement Elo",
             type="primary",
             use_container_width=True,
-            disabled=not has_input,
+            disabled=not paste_pgn.strip(),
+            key="run_paste",
         )
-    with col_demo:
-        demo_clicked = st.button(
+        demo_paste = col_demo.button(
             "Tester avec un exemple",
             icon=":material/auto_awesome:",
             use_container_width=True,
+            key="demo_paste",
         )
 
-if run_clicked or demo_clicked:
+demo_clicked = demo_api or demo_upload or demo_paste
+
+if run_api or run_upload or run_paste or demo_clicked:
     progress = st.progress(0, text="Préparation de l'analyse...")
     analysis_ok = False
 
@@ -234,15 +272,17 @@ if run_clicked or demo_clicked:
     try:
         if demo_clicked:
             source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn")
-        elif api_user.strip():
+        elif run_api:
             progress.progress(0, text=f"Récupération des parties de {api_user.strip()} sur {platform}...")
             source_pgn = (
                 fetch_lichess_pgn(api_user, max_games=int(api_max))
                 if platform == "Lichess"
                 else fetch_chesscom_pgn(api_user, max_games=int(api_max))
             )
+        elif run_upload:
+            source_pgn = upload_pgn
         else:
-            source_pgn = pgn_input
+            source_pgn = paste_pgn
 
         st.session_state["results"] = predict_elo_from_pgn(
             source_pgn,
@@ -254,10 +294,11 @@ if run_clicked or demo_clicked:
         analysis_ok = True
         st.session_state["run_id"] = st.session_state.get("run_id", 0) + 1
         st.session_state["plot_cache"] = {}
+        st.session_state.pop("best_move_cache", None)
         st.session_state.pop("sel_profil", None)
         st.session_state.pop("sel_shap", None)
         st.session_state["imported_user"] = (
-            api_user.strip().lower() if (not demo_clicked and api_user.strip()) else None
+            api_user.strip().lower() if (run_api and api_user.strip()) else None
         )
     except Exception as e:
         st.session_state.pop("results", None)
@@ -373,7 +414,7 @@ if has_results:
 
     options = [
         f"{format_cadence(r['time_category'])}\u00A0 | \u00A0{r['player_name']} "
-        f"({r['n_games']} {'partie' if r['n_games'] == 1 else 'parties'} - Elo prédit : {r['Elo prédit']})"
+        f"({r['n_games']} {'partie' if r['n_games'] == 1 else 'parties'} – Elo prédit : {r['Elo prédit']})"
         for _, r in df_profiles.iterrows()
     ]
 
@@ -460,7 +501,7 @@ if has_results:
         analyzed_games = res.get("analyzed_games", [])
         if analyzed_games:
             game_labels = [
-                f"#{g['game_id']} · {format_readable_cadence(g['cadence'])} — "
+                f"#{g['game_id']} · {format_readable_cadence(g['cadence'])} – "
                 f"{g['white']} vs {g['black']} ({g['result']})"
                 for g in analyzed_games
             ]
@@ -468,7 +509,7 @@ if has_results:
                 "Sélectionner une partie :",
                 range(len(analyzed_games)),
                 format_func=lambda i: game_labels[i],
-                key="board_game_full",
+                key=f"board_game_{run_id}",
             )
             game_info = analyzed_games[g_idx]
             moves = extract_game_moves(game_info["pgn"])
@@ -497,11 +538,18 @@ if has_results:
                 col_board, col_ctrl = st.columns([1.22, 1.0], vertical_alignment="top")
 
                 with col_ctrl:
+                    cur_ply = st.select_slider(
+                        "Navigation dans la partie",
+                        options=list(range(1, len(moves) + 1)),
+                        format_func=_fmt_move,
+                        key=ply_key,
+                    )
+
                     b_prev, b_next, b_flip = st.columns([0.6, 0.6, 1.6], vertical_alignment="center")
-                    b_prev.button("◀", on_click=_step, args=(-1,), help="Coup précédent", use_container_width=True)
-                    b_next.button("▶", on_click=_step, args=(1,), help="Coup suivant", use_container_width=True)
+                    b_prev.button("◀", on_click=_step, args=(-1,), key="tip_prev", use_container_width=True)
+                    b_next.button("▶", on_click=_step, args=(1,), key="tip_next", use_container_width=True)
                     flip_board = b_flip.toggle(
-                        "Retourner l'échiquier", value=False, key=f"flip_{game_info['game_id']}"
+                        "Retourner l'échiquier", value=False, key=f"flip_{run_id}_{game_info['game_id']}"
                     )
 
                     j1, j2, j3 = st.columns(3)
@@ -510,7 +558,7 @@ if has_results:
                         on_click=_jump_next,
                         args=(inacc_plies,),
                         disabled=not inacc_plies,
-                        help="Aller à la prochaine imprécision",
+                        key="tip_inacc",
                         use_container_width=True,
                     )
                     j2.button(
@@ -518,7 +566,7 @@ if has_results:
                         on_click=_jump_next,
                         args=(mistake_plies,),
                         disabled=not mistake_plies,
-                        help="Aller à la prochaine erreur",
+                        key="tip_mistake",
                         use_container_width=True,
                     )
                     j3.button(
@@ -526,16 +574,10 @@ if has_results:
                         on_click=_jump_next,
                         args=(blunder_plies,),
                         disabled=not blunder_plies,
-                        help="Aller à la prochaine gaffe",
+                        key="tip_blunder",
                         use_container_width=True,
                     )
 
-                    cur_ply = st.select_slider(
-                        "Navigation dans la partie",
-                        options=list(range(1, len(moves) + 1)),
-                        format_func=_fmt_move,
-                        key=ply_key,
-                    )
                     m = moves[cur_ply - 1]
 
                     bm_cache = st.session_state.setdefault("best_move_cache", {})
@@ -552,10 +594,10 @@ if has_results:
 
                     _, _, _, played_arrow = classify_move(m["cpl"], is_best)
                     c1, c2 = st.columns(2)
-                    with c1.container(border=True):
-                        st.metric(f"Coup joué ({played_arrow})", m["san"])
-                    with c2.container(border=True):
-                        st.metric("Meilleur coup (flèche verte)", best_san or "—")
+                    with c1:
+                        render_metric_card(f"Coup joué ({played_arrow})", m["san"])
+                    with c2:
+                        render_metric_card("Meilleur coup (flèche verte)", best_san or "—")
 
                     render_move_banner(m["cpl"], is_best=is_best)
 
@@ -572,5 +614,5 @@ if has_results:
                         cpl=m["cpl"],
                         best_uci=best_uci,
                         flip=flip_board,
-                        size=480,
+                        size=420,
                     )

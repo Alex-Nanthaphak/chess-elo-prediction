@@ -174,6 +174,30 @@ def estimate_reliability(row_sel: pd.Series) -> tuple[str, int, str]:
     return "Fiabilité faible (1 partie)", 250 + clock_penalty, "#E67E22"
 
 
+def render_tooltip_label(label: str, tooltip: str) -> None:
+    st.markdown(
+        f'<div class="tip-wrap slider-label">'
+        f'  <span>{label}</span>'
+        f'  <span class="tip-icon" data-tip="{tooltip}">?</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_metric_card(label: str, value: str, tooltip: str | None = None) -> None:
+    """Affiche un cadre métrique compact avec infobulle CSS instantanée optionnelle."""
+    tip_html = f'<span class="tip-icon" data-tip="{tooltip}">?</span>' if tooltip else ""
+    st.markdown(
+        f'<div class="metric-card">'
+        f'  <div class="tip-wrap metric-card-label">'
+        f'    <span>{label}</span>{tip_html}'
+        f'  </div>'
+        f'  <div class="metric-card-value">{value}</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_profile_metrics(row_sel: pd.Series) -> None:
     rel_label, margin, rel_color = estimate_reliability(row_sel)
     elo = int(row_sel["Elo prédit"])
@@ -188,16 +212,18 @@ def render_profile_metrics(row_sel: pd.Series) -> None:
     )
 
     m1, m2, m3 = st.columns(3)
-    with m1.container(border=True):
-        st.metric(
+    with m1:
+        render_metric_card(
             "Elo prédit",
             f"{elo}",
-            help=f"Fourchette indicative : {elo - margin} – {elo + margin} Elo.",
+            tooltip=f"Fourchette indicative : {elo - margin} – {elo + margin} Elo.",
         )
-    with m2.container(border=True):
-        st.metric("Précision moyenne", f"{row_sel['accuracy_pct_mean']:.1f} %")
-    with m3.container(border=True):
-        st.metric("ACPL moyen", f"{row_sel['acpl_mean']:.1f}")
+    with m2:
+        render_metric_card("Précision moyenne", f"{row_sel['accuracy_pct_mean']:.1f} %")
+    with m3:
+        render_metric_card("ACPL moyen", f"{row_sel['acpl_mean']:.1f}")
+
+    st.markdown('<div class="metrics-spacer"></div>', unsafe_allow_html=True)
 
 
 def _exp_score(val, k: float, peak: float = 99.0) -> int | None:
@@ -507,7 +533,6 @@ def plot_shap_waterfall(
     return fig
 
 def extract_game_moves(pgn_text: str) -> list[dict]:
-    """Extrait tous les coups d'un PGN annoté avec leur position avant coup et leur perte en centipions."""
     game = chess.pgn.read_game(io.StringIO(pgn_text))
     if game is None:
         return []
@@ -554,7 +579,6 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
 def get_best_move_for_fen(
     fen: str, stockfish_path: str | None, time_limit: float = 0.08
 ) -> tuple[str | None, str | None]:
-    """Calcule (best_uci, best_san) pour une position FEN via Stockfish."""
     if not stockfish_path:
         return None, None
     board = chess.Board(fen)
@@ -584,7 +608,6 @@ def describe_eval(cp: float) -> str:
 
 
 def classify_move(cpl: float, is_best: bool) -> tuple[str, str, str, str]:
-    """Retourne (label, perte_txt, couleur_hex, nom_fleche) selon la qualité du coup."""
     if is_best:
         return "Meilleur coup joué", "", "#81B64C", "flèche verte"
     if cpl < 50:
@@ -615,7 +638,6 @@ def render_chess_board(
     flip: bool = False,
     size: int = 400,
 ) -> None:
-    """Affiche la barre d'évaluation et le plateau après le coup (cases surlignées + flèches)."""
     board = chess.Board(fen_after)
     played = chess.Move.from_uci(played_uci)
     is_best = best_uci == played_uci
@@ -637,7 +659,11 @@ def render_chess_board(
 
     white_pct = float(np.clip(cp_to_win_pct(eval_cp), 5.0, 95.0))
     black_pct = 100.0 - white_pct
-    score_txt = f"{abs(eval_cp) / 100:.1f}"
+    eval_pawns = round(eval_cp / 100, 1)
+    if eval_pawns == 0:
+        score_txt = "0.0"
+    else:
+        score_txt = f"{eval_pawns:+.0f}" if abs(eval_pawns) >= 10 else f"{eval_pawns:+.1f}"
     white_ahead = eval_cp >= 0
 
     if not flip:
