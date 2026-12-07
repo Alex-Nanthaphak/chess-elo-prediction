@@ -48,9 +48,9 @@ SHAP_CONFIG = {
     "result_score_mean":      ("Score moyen", "{:.2f}"),
     "mat_end_diff_mean":      ("Écart matériel final", "{:+.1f}"),
     "did_castle_mean":        ("Taux de roque", "{:.0%}"),
-    "castle_ply_mean":        ("Coup moyen du roque", "move_num"),
-    "total_plies_mean":       ("Longueur moyenne", "moves"),
-    "total_plies_std":        ("Variabilité de la longueur", "moves"),
+    "castle_ply_mean":        ("Coup moyen du roque", "moves"),
+    "total_plies_mean":       ("Coups moyens / partie", "moves"),
+    "total_plies_std":        ("Variabilité coups moyens / partie", "moves"),
     "base_time_mean":         ("Temps initial", "{:.0f} s"),
     "increment_mean":         ("Incrément par coup", "{:.0f} s"),
     "avg_time_per_move_mean": ("Temps moyen par coup", "{:.1f} s"),
@@ -473,8 +473,6 @@ def format_shap_value(fmt: str, val: float) -> str:
         return f"{val * 100:.1f} pts"
     # Les demi-coups du modèle sont convertis en coups complets à l'affichage
     if fmt == "moves":
-        return f"{val / 2:.1f} coups"
-    if fmt == "move_num":
         return f"{val / 2:.1f}"
     text = fmt.format(val)
     return text.replace("%", " %") if fmt.endswith("%}") else text
@@ -802,8 +800,8 @@ def render_sliding_board_viewer(
       }}
 
       .btn-nav {{
-        width: 150px;
-        padding: 9px 12px;
+        width: 100px;
+        padding: 8px 6px;
         font-size: 15px;
         line-height: 1.1;
       }}
@@ -951,8 +949,10 @@ def render_sliding_board_viewer(
         </div>
 
         <div class="row">
+          <button class="btn-nav" id="btnFirst" data-tip="Premier coup">⏮</button>
           <button class="btn-nav" id="btnPrev" data-tip="Coup précédent">◀</button>
           <button class="btn-nav" id="btnNext" data-tip="Coup suivant">▶</button>
+          <button class="btn-nav" id="btnLast" data-tip="Dernier coup">⏭</button>
           <label class="flip-wrap">
             <input type="checkbox" id="chkFlip" {checked_attr} />
             <span>Retourner l'échiquier</span>
@@ -1224,8 +1224,10 @@ def render_sliding_board_viewer(
           `Évaluation : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}}) ` +
           `→ <strong>${{m.eval_after_txt}}</strong> (${{m.eval_after_desc}})`;
 
+        document.getElementById("btnFirst").disabled = curIdx === 0;
         document.getElementById("btnPrev").disabled = curIdx === 0;
         document.getElementById("btnNext").disabled = curIdx === MOVES.length - 1;
+        document.getElementById("btnLast").disabled = curIdx === MOVES.length - 1;
       }}
 
       function goTo(idx, animMode = "forward") {{
@@ -1235,8 +1237,10 @@ def render_sliding_board_viewer(
         render(animMode, undoneMove);
       }}
 
+      document.getElementById("btnFirst").onclick = () => goTo(0, "none");
       document.getElementById("btnPrev").onclick = () => goTo(curIdx - 1, "backward");
       document.getElementById("btnNext").onclick = () => goTo(curIdx + 1, "forward");
+      document.getElementById("btnLast").onclick = () => goTo(MOVES.length - 1, "none");
       slider.oninput = (e) => goTo(parseInt(e.target.value, 10), "none");
       document.getElementById("chkFlip").onchange = (e) => {{
         flipped = e.target.checked;
