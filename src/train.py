@@ -1,20 +1,25 @@
 import argparse
+import re
+import tempfile
 from pathlib import Path
 
 import joblib
 import lightgbm as lgb
+import mlflow
+import mlflow.sklearn
 import numpy as np
 import optuna
 import pandas as pd
 import xgboost as xgb
 from catboost import CatBoostRegressor
+from mlflow.models import infer_signature
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
-from sklearn.model_selection import KFold, GroupKFold, GroupShuffleSplit, cross_val_score, cross_validate
+from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+from sklearn.model_selection import GroupKFold, GroupShuffleSplit, KFold, cross_val_score, cross_validate
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler, TargetEncoder
 
@@ -30,6 +35,7 @@ from src.config import (
 from src.data_loader import load_or_collect_dataset
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
+MLFLOW_EXPERIMENT = "chess-elo-prediction"
 
 
 def split_dataset(df: pd.DataFrame, test_size: float = 0.2, seed: int = SEED):
@@ -66,9 +72,13 @@ def build_preprocessor(feature_cols: list[str], scale: bool = False, seed: int =
         ),
         (
             "cat_high",
-            make_pipeline(SimpleImputer(strategy="most_frequent"), TargetEncoder(target_type="continuous",cv=KFold(n_splits=5, 
-                shuffle=True, random_state=seed),
-)),
+            make_pipeline(
+                SimpleImputer(strategy="most_frequent"),
+                TargetEncoder(
+                    target_type="continuous",
+                    cv=KFold(n_splits=5, shuffle=True, random_state=seed),
+                ),
+            ),
             HIGH_CARD_CAT,
         ),
     ])
@@ -87,14 +97,20 @@ def compare_models_cv(X_train, y_train, groups_train, feature_cols: list[str], s
     results = []
     for name, (est, scale) in models.items():
         pipe = Pipeline([("prep", build_preprocessor(feature_cols, scale=scale, seed=seed)), ("model", est)])
-        sc = cross_validate(pipe, X_train, y_train, cv=cv, groups=groups_train,
-            scoring=("neg_mean_absolute_error", "neg_root_mean_squared_error", "r2"))
-        results.append({
-            "Modèle": name,
-            "MAE (CV)": -sc["test_neg_mean_absolute_error"].mean(),
-            "RMSE (CV)": -sc["test_neg_root_mean_squared_error"].mean(),
-            "R² (CV)": sc["test_r2"].mean(),
-        })
+        sc = cross_validate(
+            pipe, X_train, y_train, cv=cv, groups=groups_train,
+            scoring=("neg_mean_absolute_error", "neg_root_mean_squared_error", "r2"),
+        )
+        mae = float(-sc["test_neg_mean_absolute_error"].mean())
+        rmse = float(-sc["test_neg_root_mean_squared_error"].mean())
+        r2 = float(sc["test_r2"].mean())
+
+        with mlflow.start_run(run_name=f"cv_{name}"):
+            mlflow.set_tag("stage", "cv_benchmark")
+            mlflow.log_params({"model": name, "scaled": scale, "cv_folds": 5, "seed": seed})
+            mlflow.log_metrics({"cv_mae": mae, "cv_rmse": rmse, "cv_r2": r2})
+
+        results.append({"Modèle": name, "MAE (CV)": mae, "RMSE (CV)": rmse, "R² (CV)": r2})
 
     return pd.DataFrame(results).sort_values("MAE (CV)").reset_index(drop=True)
 
@@ -110,23 +126,38 @@ def optimize_catboost(
 ):
     cv = GroupKFold(n_splits=5)
 
-    def objective(trial):
-        params = {
-            "iterations": trial.suggest_int("iterations", 400, 1400),
-            "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
-            "depth": trial.suggest_int("depth", 4, 8),
-            "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1.0, 15.0, log=True),
-            "random_strength": trial.suggest_float("random_strength", 0.1, 5.0, log=True),
-            "bagging_temperature": trial.suggest_float("bagging_temperature", 0.0, 1.0),
-            "random_seed": seed,
-            "verbose": 0,
-            "thread_count": -1,
-        }
-        pipe = Pipeline([("prep", build_preprocessor(feature_cols, seed=seed)), ("model", CatBoostRegressor(**params))])
-        return -cross_val_score(pipe, X_train, y_train, cv=cv, groups=groups_train, scoring="neg_mean_absolute_error").mean()
+    with mlflow.start_run(run_name="optuna_catboost"):
+        mlflow.set_tag("stage", "optuna_tuning")
+        mlflow.log_params({"n_trials": n_trials, "cv_folds": 5, "seed": seed})
 
-    study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed))
-    study.optimize(objective, n_trials=n_trials, show_progress_bar=show_progress_bar)
+        def objective(trial):
+            params = {
+                "iterations": trial.suggest_int("iterations", 400, 1400),
+                "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
+                "depth": trial.suggest_int("depth", 4, 8),
+                "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1.0, 15.0, log=True),
+                "random_strength": trial.suggest_float("random_strength", 0.1, 5.0, log=True),
+                "bagging_temperature": trial.suggest_float("bagging_temperature", 0.0, 1.0),
+                "random_seed": seed,
+                "verbose": 0,
+                "thread_count": -1,
+            }
+            pipe = Pipeline([("prep", build_preprocessor(feature_cols, seed=seed)), ("model", CatBoostRegressor(**params))])
+            mae = float(-cross_val_score(pipe, X_train, y_train, cv=cv, groups=groups_train, scoring="neg_mean_absolute_error").mean())
+
+            with mlflow.start_run(run_name=f"trial_{trial.number}", nested=True):
+                mlflow.set_tag("stage", "optuna_trial")
+                mlflow.log_params({k: v for k, v in params.items() if k not in ("verbose", "thread_count")})
+                mlflow.log_metric("cv_mae", mae)
+
+            return mae
+
+        study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed))
+        study.optimize(objective, n_trials=n_trials, show_progress_bar=show_progress_bar)
+
+        mlflow.log_params({f"best_{k}": v for k, v in study.best_params.items()})
+        mlflow.log_metric("best_cv_mae", float(study.best_value))
+
     return study
 
 
@@ -162,7 +193,8 @@ def evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols: list[str], 
     )
     return best_pipeline, metrics_df, eval_df
 
-def print_error_breakdowns(eval_df: pd.DataFrame) -> None:
+
+def print_error_breakdowns(eval_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     mae_cadence = (
         eval_df.groupby("time_category", observed=True)
         .agg(Profils=("abs_error", "size"), MAE=("abs_error", "mean"))
@@ -182,6 +214,7 @@ def print_error_breakdowns(eval_df: pd.DataFrame) -> None:
 
     print("\nMAE CatBoost par tranche d'Elo (jeu de test) :")
     print(mae_elo.to_string(index=False, float_format=lambda x: f"{x:.1f}"))
+    return mae_cadence, mae_elo
 
 
 def train_and_save_final_model(
@@ -199,11 +232,14 @@ def train_and_save_final_model(
 
 def main(n_trials: int = 25, skip_cv: bool = False):
     np.random.seed(SEED)
+    mlflow.set_experiment(MLFLOW_EXPERIMENT)
+
     df = load_or_collect_dataset(DATASET_PATH)
     X_train, X_test, y_train, y_test, groups_train, feature_cols = split_dataset(df)
 
     print(f"Dataset chargé : {len(df)} profils ({len(X_train)} train / {len(X_test)} test)")
 
+    cv_df = None
     if not skip_cv:
         cv_df = compare_models_cv(X_train, y_train, groups_train, feature_cols)
         print("\nComparaison des modèles (CV 5 folds) :")
@@ -216,9 +252,63 @@ def main(n_trials: int = 25, skip_cv: bool = False):
     best_pipeline, metrics_df, eval_df = evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols, study.best_params)
     print("\nPerformances sur le jeu de test :")
     print(metrics_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
-    print_error_breakdowns(eval_df)
+    mae_cadence, mae_elo = print_error_breakdowns(eval_df)
 
-    train_and_save_final_model(df, best_pipeline, feature_cols, MODEL_PATH)
+    final_pipeline = train_and_save_final_model(df, best_pipeline, feature_cols, MODEL_PATH)
+
+    # Enregistrement complet du modèle final dans MLflow
+    with mlflow.start_run(run_name="catboost_final"):
+        mlflow.set_tag("stage", "final_model")
+        mlflow.log_params({
+            **study.best_params,
+            "seed": SEED,
+            "n_profiles": len(df),
+            "n_train": len(X_train),
+            "n_test": len(X_test),
+            "n_features": len(feature_cols),
+        })
+
+        cat_row = metrics_df.loc[metrics_df["Modèle"] == "CatBoost (Optimisé)"].iloc[0]
+        base_row = metrics_df.loc[metrics_df["Modèle"] == "Baseline"].iloc[0]
+        mlflow.log_metrics({
+            "best_cv_mae": float(study.best_value),
+            "test_mae": float(cat_row["MAE"]),
+            "test_rmse": float(cat_row["RMSE"]),
+            "test_r2": float(cat_row["R²"]),
+            "baseline_test_mae": float(base_row["MAE"]),
+        })
+        for _, row in mae_cadence.iterrows():
+            cad_key = re.sub(r"[^a-zA-Z0-9_-]", "_", str(row["Cadence"]).lower())
+            mlflow.log_metric(f"test_mae_{cad_key}", float(row["MAE (Elo)"]))
+
+        # Artefacts : métadonnées JSON et rapports d'erreurs CSV
+        mlflow.log_dict(
+            {"features": feature_cols, "best_params": study.best_params},
+            "model_metadata.json",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            reports = [
+                ("mae_by_cadence.csv", mae_cadence),
+                ("mae_by_elo_band.csv", mae_elo),
+            ]
+            if cv_df is not None:
+                reports.append(("cv_comparison.csv", cv_df))
+            for filename, report_df in reports:
+                path = tmp / filename
+                report_df.to_csv(path, index=False)
+                mlflow.log_artifact(str(path), artifact_path="reports")
+
+        # Pipeline complet + schéma d'entrée/sortie (signature)
+        sample_X = df[feature_cols].head(5)
+        signature = infer_signature(sample_X, final_pipeline.predict(sample_X))
+        mlflow.sklearn.log_model(
+            sk_model=final_pipeline,
+            name="catboost_pipeline",
+            signature=signature,
+            serialization_format="cloudpickle",
+        )
+
     print(f"\nModèle final sauvegardé dans : {MODEL_PATH}")
 
 
