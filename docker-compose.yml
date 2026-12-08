@@ -1,0 +1,28 @@
+services:
+  api:
+    build: .
+    container_name: chess-elo-api
+    command: uvicorn src.api:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    environment:
+      - STOCKFISH_PATH=/usr/games/stockfish
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  ui:
+    build: .
+    container_name: chess-elo-ui
+    command: streamlit run app.py --server.port=8501 --server.address=0.0.0.0 --server.headless=true
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+      - STOCKFISH_PATH=/usr/games/stockfish
+    depends_on:
+      api:
+        condition: service_healthy

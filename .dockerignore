@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+data/
+mlruns/
+mlartifacts/
+*.db
+notebooks/
+*.ipynb
+.DS_Store
