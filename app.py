@@ -525,6 +525,7 @@ if has_results:
                         game_info["pgn"],
                         white_name=game_info["white"],
                         black_name=game_info["black"],
+                        best_moves=game_info.get("best_moves"),
                         stockfish_path=sf_path,
                         time_limit=sf_time,
                     )

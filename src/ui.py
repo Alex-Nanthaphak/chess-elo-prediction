@@ -624,15 +624,15 @@ def describe_eval(cp: float) -> str:
 
 
 def classify_move(cpl: float, is_best: bool) -> tuple[str, str, str, str]:
-    if is_best:
-        return "Meilleur coup joué", "", "#81B64C", "flèche verte"
-    if cpl < 50:
-        return "Bon coup", "", "#4D8CC4", "flèche bleue"
-    if cpl < 100:
-        return "Imprécision", f"-{cpl:.0f} cp", "#E6B800", "flèche jaune"
-    if cpl < 200:
+    if cpl >= 200:
+        return "Gaffe", f"-{cpl:.0f} cp", "#C0392B", "flèche rouge"
+    if cpl >= 100:
         return "Erreur", f"-{cpl:.0f} cp", "#E67E22", "flèche orange"
-    return "Gaffe", f"-{cpl:.0f} cp", "#C0392B", "flèche rouge"
+    if cpl >= 50:
+        return "Imprécision", f"-{cpl:.0f} cp", "#E6B800", "flèche jaune"
+    if is_best or cpl == 0:
+        return "Meilleur coup joué", "", "#81B64C", "flèche verte"
+    return "Bon coup", "", "#4D8CC4", "flèche bleue"
 
 
 @st.cache_data
@@ -651,32 +651,48 @@ def prepare_interactive_moves(
     pgn_text: str,
     white_name: str,
     black_name: str,
-    stockfish_path: str | None,
-    time_limit: float = 0.03,
+    best_moves: list[str | None] | None = None,
+    stockfish_path: str | None = None,
+    time_limit: float = 0.05,
 ) -> list[dict]:
     moves = extract_game_moves(pgn_text)
     if not moves:
         return []
 
-    engine = None
-    if stockfish_path and os.path.exists(stockfish_path):
-        engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
+    need_engine = (
+        best_moves is None
+        and bool(stockfish_path and os.path.exists(stockfish_path))
+    )
+    engine = chess.engine.SimpleEngine.popen_uci(stockfish_path) if need_engine else None
 
     try:
-        for m in moves:
+        for idx, m in enumerate(moves):
             best_uci, best_san = None, None
-            if engine is not None:
-                board = chess.Board(m["fen_before"])
-                if not board.is_game_over():
-                    info = engine.analyse(board, chess.engine.Limit(time=time_limit))
-                    pv = info.get("pv")
-                    if pv:
-                        best_uci = pv[0].uci()
-                        best_san = board.san(pv[0])
+            board = chess.Board(m["fen_before"])
 
-            is_best = best_uci == m["uci"]
+            if best_moves is not None and idx < len(best_moves) and best_moves[idx]:
+                cand = chess.Move.from_uci(best_moves[idx])
+                if cand in board.legal_moves:
+                    best_uci = best_moves[idx]
+                    best_san = board.san(cand)
+            elif engine is not None and not board.is_game_over():
+                info = engine.analyse(board, chess.engine.Limit(time=time_limit))
+                pv = info.get("pv")
+                if pv:
+                    best_uci = pv[0].uci()
+                    best_san = board.san(pv[0])
+
+            if m["cpl"] >= 50 and best_uci == m["uci"]:
+                best_uci, best_san = None, None
+
+            is_best = (m["cpl"] < 50) and (best_uci == m["uci"])
             label, detail, color, arrow_name = classify_move(m["cpl"], is_best)
             dots = "." if m["side_lbl"] == "Blancs" else "..."
+
+            if label == "Meilleur coup joué":
+                is_best = True
+                best_uci = m["uci"]
+                best_san = m["san"]
 
             m.update({
                 "best_uci": best_uci,

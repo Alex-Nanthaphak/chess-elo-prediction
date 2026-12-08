@@ -14,15 +14,33 @@ from src.config import CADENCE_ORDER, MIN_PLIES, MODEL_PATH, RESULT_LABELS, STOC
 from src.features import RES_MAP, aggregate_player_profiles, extract_features_from_game, parse_time_control
 
 
-def annotate_with_stockfish(game: chess.pgn.Game, engine, time_limit: float = 0.05) -> chess.pgn.Game:
+def annotate_with_stockfish(
+    game: chess.pgn.Game, engine, time_limit: float = 0.05
+) -> tuple[chess.pgn.Game, list[str | None]]:
     board = game.board()
+    best_moves: list[str | None] = []
+    next_best_uci: str | None = None
+
+    if not board.is_game_over():
+        info0 = engine.analyse(board, chess.engine.Limit(time=time_limit))
+        pv0 = info0.get("pv")
+        if pv0:
+            next_best_uci = pv0[0].uci()
+
     for node in game.mainline():
+        best_moves.append(next_best_uci)
         board.push(node.move)
-        if node.eval() is None and not board.is_game_over():
+        next_best_uci = None
+
+        if not board.is_game_over():
             info = engine.analyse(board, chess.engine.Limit(time=time_limit))
-            if "score" in info:
+            if node.eval() is None and "score" in info:
                 node.set_eval(info["score"])
-    return game
+            pv = info.get("pv")
+            if pv:
+                next_best_uci = pv[0].uci()
+
+    return game, best_moves
 
 
 def predict_elo_from_pgn(
@@ -81,12 +99,13 @@ def predict_elo_from_pgn(
                     progress_callback(idx, total, skipped_count)
                 continue
 
+            best_moves = None
             if any(n.eval() is None for n in nodes[:-1]):
                 if not sf_path or not os.path.exists(sf_path):
                     raise ValueError(f"Partie #{idx} sans évaluations [%eval] : chemin Stockfish invalide.")
                 if engine is None:
                     engine = chess.engine.SimpleEngine.popen_uci(sf_path)
-                game = annotate_with_stockfish(game, engine=engine, time_limit=time_limit)
+                game, best_moves = annotate_with_stockfish(game, engine=engine, time_limit=time_limit)
 
             rows = extract_features_from_game(game, game_id=idx, require_elo=False, default_classical=True)
             if not rows:
@@ -106,6 +125,7 @@ def predict_elo_from_pgn(
                 "cadence": cadence_lbl,
                 "result": h.get("Result", "*"),
                 "pgn": str(game),
+                "best_moves": best_moves,
             })
             tc_labels.extend([h.get("TimeControl", "?")] * 2)
             if progress_callback:
