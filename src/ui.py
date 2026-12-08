@@ -844,7 +844,7 @@ def render_sliding_board_viewer(
       .piece {{ position: absolute; width: 12.5%; height: 12.5%; z-index: 3; will-change: transform; }}
       .arrows {{ z-index: 4; }}
 
-      .ctrl {{ flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 11px; }}
+      .ctrl {{ flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 11px; margin-top: 48px;}}
       .row {{ display: flex; gap: 8px; align-items: center; }}
 
       button {{
@@ -948,9 +948,9 @@ def render_sliding_board_viewer(
       .move-title {{
         font-size: 20px;
         font-weight: 700;
-        margin: 8px 0 2px 0;
-        padding-top: 14px;
-        border-top: 1px solid rgba(255, 255, 255, 0.10);
+        margin: 22px 0 4px 0;
+        padding-top: 22px;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
       }}
 
       .metrics {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
@@ -1075,7 +1075,7 @@ def render_sliding_board_viewer(
         </div>
 
         <div class="row">
-          <button class="btn-nav" id="btnFirst" data-tip="Premier coup">⏮</button>
+          <button class="btn-nav" id="btnFirst" data-tip="Position de départ">⏮</button>
           <button class="btn-nav" id="btnPrev" data-tip="Coup précédent">◀</button>
           <button class="btn-nav" id="btnNext" data-tip="Coup suivant">▶</button>
           <button class="btn-nav" id="btnLast" data-tip="Dernier coup">⏭</button>
@@ -1116,7 +1116,36 @@ def render_sliding_board_viewer(
 
     <script>
       const PIECES = {pieces_json};
-      const MOVES = {moves_json};
+      const RAW_MOVES = {moves_json};
+      const firstMove = RAW_MOVES[0];
+      const hasClocks = Boolean(firstMove && firstMove.white_clk !== null && firstMove.white_clk !== undefined);
+      const startState = firstMove ? {{
+        is_start: true,
+        fen_after: firstMove.fen_before,
+        uci: null,
+        best_uci: null,
+        best_san: "—",
+        is_best: false,
+        side_lbl: null,
+        first_side: firstMove.side_lbl === "Blancs" ? "white" : "black",
+        label: "Position de départ",
+        detail: "",
+        color: "#9CA3AF",
+        arrow_name: "",
+        slider_lbl: "Position de départ",
+        eval_after: firstMove.eval_before,
+        white_pct: 51.8,
+        mate_after: null,
+        checkmate_side: null,
+        white_clk: hasClocks ? firstMove.base_time : null,
+        black_clk: hasClocks ? firstMove.base_time : null,
+        base_time: firstMove.base_time,
+        cpl: 0,
+        outcome: null,
+        eval_before_txt: firstMove.eval_before_txt,
+        eval_before_desc: firstMove.eval_before_desc,
+      }} : null;
+      const MOVES = startState ? [startState, ...RAW_MOVES] : [];
       const PLAYERS = {players_json};
       const FILES = "abcdefgh";
       const START_COUNTS = {{ P: 8, N: 2, B: 2, R: 2, Q: 1, p: 8, n: 2, b: 2, r: 2, q: 1 }};
@@ -1267,7 +1296,9 @@ def render_sliding_board_viewer(
           for (let i = 0; i < missing; i++) capByBlack.push(sym);
         }}
 
-        const activeSide = m.outcome ? null : (m.side_lbl === "Blancs" ? "black" : "white");
+        const activeSide = m.outcome
+          ? null
+          : (m.is_start ? m.first_side : (m.side_lbl === "Blancs" ? "black" : "white"));
 
         function fillBar(elId, side) {{
           const meta = PLAYERS[side] || {{ name: side === "white" ? whitePlayer : blackPlayer }};
@@ -1315,8 +1346,8 @@ def render_sliding_board_viewer(
 
       function render(animMode, undoneMove) {{
         const m = MOVES[curIdx];
-        const fromSq = parseSq(m.uci.slice(0, 2));
-        const toSq = parseSq(m.uci.slice(2, 4));
+        const fromSq = m.uci ? parseSq(m.uci.slice(0, 2)) : null;
+        const toSq = m.uci ? parseSq(m.uci.slice(2, 4)) : null;
 
         const sqEl = document.getElementById("squares");
         sqEl.innerHTML = "";
@@ -1325,8 +1356,12 @@ def render_sliding_board_viewer(
             const file = flipped ? 7 - col : col;
             const rank = flipped ? row : 7 - row;
             const isLight = (file + rank) % 2 === 1;
-            const isLast = (file === fromSq.file && rank === fromSq.rank) ||
-                           (file === toSq.file && rank === toSq.rank);
+            const isLast = Boolean(
+              fromSq && toSq && (
+                (file === fromSq.file && rank === fromSq.rank) ||
+                (file === toSq.file && rank === toSq.rank)
+              )
+            );
             const div = document.createElement("div");
             div.className = `sq ${{isLight ? "light" : "dark"}} ${{isLast ? "last" : ""}}`;
             const txtColor = isLight ? "#B58863" : "#F0D9B5";
@@ -1360,7 +1395,7 @@ def render_sliding_board_viewer(
           symBySq[key] = p.sym;
         }}
 
-        if (animMode === "forward") {{
+        if (animMode === "forward" && fromSq && toSq) {{
           const movedSym = symBySq[`${{toSq.file}}-${{toSq.rank}}`];
           slidePiece(domBySq[`${{toSq.file}}-${{toSq.rank}}`], fromSq.file, fromSq.rank, toSq.file, toSq.rank);
           if (movedSym && movedSym.toLowerCase() === "k" && Math.abs(fromSq.file - toSq.file) === 2) {{
@@ -1368,7 +1403,7 @@ def render_sliding_board_viewer(
             const rTo = toSq.file > fromSq.file ? 5 : 3;
             slidePiece(domBySq[`${{rTo}}-${{toSq.rank}}`], rFrom, fromSq.rank, rTo, toSq.rank);
           }}
-        }} else if (animMode === "backward" && undoneMove) {{
+        }} else if (animMode === "backward" && undoneMove && undoneMove.uci) {{
           const uFrom = parseSq(undoneMove.uci.slice(0, 2));
           const uTo = parseSq(undoneMove.uci.slice(2, 4));
           const backSym = symBySq[`${{uFrom.file}}-${{uFrom.rank}}`];
@@ -1382,7 +1417,9 @@ def render_sliding_board_viewer(
 
         const svg = document.getElementById("arrows");
         svg.innerHTML = "";
-        drawArrow(svg, m.uci, m.color);
+        if (m.uci) {{
+          drawArrow(svg, m.uci, m.color);
+        }}
         if (m.best_uci && !m.is_best) {{
           drawArrow(svg, m.best_uci, "#81B64C");
         }}
@@ -1423,21 +1460,48 @@ def render_sliding_board_viewer(
 
         slider.value = curIdx;
         document.getElementById("sliderLbl").textContent = m.slider_lbl;
-        document.getElementById("moveTitle").textContent = `Coup ${{m.move_num}} – ${{m.player}} (${{m.side_lbl}})`;
-        document.getElementById("lblPlayed").textContent = `Coup joué (${{m.arrow_name}})`;
-        document.getElementById("valPlayed").textContent = m.san;
-        document.getElementById("valBest").textContent = m.best_san;
+        if (m.is_start) {{
+          document.getElementById("moveTitle").textContent = "Position de départ";
+          document.getElementById("lblPlayed").textContent = "Coup joué";
+          document.getElementById("valPlayed").textContent = "–";
+          document.getElementById("valBest").textContent = "–";
 
-        const banner = document.getElementById("banner");
-        banner.style.color = m.color;
-        banner.style.background = `${{m.color}}1A`;
-        banner.style.borderColor = `${{m.color}}66`;
-        document.getElementById("bannerLabel").textContent = `● ${{m.label}}`;
-        document.getElementById("bannerDetail").textContent = m.detail;
+          const banner = document.getElementById("banner");
+          banner.style.color = "#9CA3AF";
+          banner.style.background = "rgba(255, 255, 255, 0.05)";
+          banner.style.borderColor = "rgba(255, 255, 255, 0.14)";
+          document.getElementById("bannerLabel").textContent = "● Début de la partie";
+          document.getElementById("bannerDetail").textContent = "";
 
-        document.getElementById("evalLine").innerHTML =
-          `Évaluation : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}}) ` +
-          `→ <strong>${{m.eval_after_txt}}</strong> (${{m.eval_after_desc}})`;
+          document.getElementById("evalLine").innerHTML =
+            `Évaluation initiale : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}})`;
+        }} else {{
+          document.getElementById("moveTitle").textContent = `Coup ${{m.move_num}} – ${{m.player}} (${{m.side_lbl}})`;
+          document.getElementById("lblPlayed").textContent = `Coup joué (${{m.arrow_name}})`;
+          document.getElementById("valPlayed").textContent = m.san;
+          document.getElementById("valBest").textContent = m.best_san;
+
+          const banner = document.getElementById("banner");
+          if (m.label === "Imprécision") {{
+            banner.style.color = "#FFE066";
+            banner.style.background = "rgba(255, 212, 59, 0.16)";
+            banner.style.borderColor = "rgba(255, 212, 59, 0.55)";
+          }} else if (m.label === "Gaffe") {{
+            banner.style.color = "#FF7A6B";
+            banner.style.background = "rgba(231, 76, 60, 0.18)";
+            banner.style.borderColor = "rgba(231, 76, 60, 0.56)";
+          }} else {{
+            banner.style.color = m.color;
+            banner.style.background = `${{m.color}}1A`;
+            banner.style.borderColor = `${{m.color}}66`;
+          }}
+          document.getElementById("bannerLabel").textContent = `● ${{m.label}}`;
+          document.getElementById("bannerDetail").textContent = m.detail;
+
+          document.getElementById("evalLine").innerHTML =
+            `Évaluation : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}}) ` +
+            `→ <strong>${{m.eval_after_txt}}</strong> (${{m.eval_after_desc}})`;
+        }}
 
         const outEl = document.getElementById("outcomePill");
         if (m.outcome) {{
