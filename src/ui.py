@@ -654,7 +654,6 @@ def prepare_interactive_moves(
     stockfish_path: str | None,
     time_limit: float = 0.03,
 ) -> list[dict]:
-    """Prépare tous les coups d'une partie avec leur meilleur coup Stockfish et métadonnées d'affichage."""
     moves = extract_game_moves(pgn_text)
     if not moves:
         return []
@@ -832,13 +831,13 @@ def render_sliding_board_viewer(
       }}
 
       #btnBlunder:not(:disabled) {{
-        color: #FF7A6B;
-        background: rgba(231, 76, 60, 0.18);
-        border-color: rgba(231, 76, 60, 0.56);
+        color: #EB6355;
+        background: rgba(192, 57, 43, 0.14);
+        border-color: rgba(192, 57, 43, 0.46);
       }}
       #btnBlunder:hover:not(:disabled) {{
-        background: rgba(231, 76, 60, 0.28);
-        border-color: rgba(231, 76, 60, 0.85);
+        background: rgba(192, 57, 43, 0.24);
+        border-color: rgba(192, 57, 43, 0.75);
       }}
       .flip-wrap {{
         margin-left: auto;
@@ -1208,7 +1207,7 @@ def render_sliding_board_viewer(
 
         slider.value = curIdx;
         document.getElementById("sliderLbl").textContent = m.slider_lbl;
-        document.getElementById("moveTitle").textContent = `Coup ${{m.move_num}} — ${{m.player}} (${{m.side_lbl}})`;
+        document.getElementById("moveTitle").textContent = `Coup ${{m.move_num}} – ${{m.player}} (${{m.side_lbl}})`;
         document.getElementById("lblPlayed").textContent = `Coup joué (${{m.arrow_name}})`;
         document.getElementById("valPlayed").textContent = m.san;
         document.getElementById("valBest").textContent = m.best_san;

@@ -2,11 +2,11 @@ import io
 import re
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import quote
 
 import chess.pgn
 import pandas as pd
 import requests
-import zstandard as zstd
 from tqdm import tqdm
 
 from src.config import (
@@ -47,6 +47,8 @@ def load_or_collect_dataset(
     dataset_path = Path(dataset_path)
     if dataset_path.exists():
         return pd.read_parquet(dataset_path)
+
+    import zstandard as zstd
 
     complete_counts = {cat: 0 for cat in player_quotas}
     player_rows = defaultdict(list)
@@ -107,6 +109,62 @@ def load_or_collect_dataset(
     dataset_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(dataset_path, index=False)
     return df
+
+API_USER_AGENT = "ChessEloPredictor (FastAPI & Streamlit portfolio app)"
+
+
+def fetch_lichess_pgn(username: str, max_games: int = 10) -> str:
+    clean_user = username.strip()
+    url = f"https://lichess.org/api/games/user/{quote(clean_user)}"
+    resp = requests.get(
+        url,
+        params={
+            "max": max_games,
+            "evals": "true",
+            "clocks": "true",
+            "opening": "true",
+            "perfType": "bullet,blitz,rapid,classical",
+        },
+        headers={"Accept": "application/x-chess-pgn", "User-Agent": API_USER_AGENT},
+        timeout=30,
+    )
+    if resp.status_code == 404:
+        raise ValueError(f"Joueur Lichess introuvable : {clean_user}")
+    if resp.status_code == 429:
+        raise ValueError("Trop de requêtes vers Lichess. Patientez quelques secondes avant de réessayer.")
+    resp.raise_for_status()
+
+    resp.encoding = "utf-8"
+    pgn_text = resp.text.strip()
+    if not pgn_text:
+        raise ValueError(f"Aucune partie standard (Bullet/Blitz/Rapide/Classique) trouvée pour {clean_user}.")
+    return pgn_text
+
+
+def fetch_chesscom_pgn(username: str, max_games: int = 10) -> str:
+    headers = {"User-Agent": API_USER_AGENT}
+    arch_resp = requests.get(
+        f"https://api.chess.com/pub/player/{username.strip().lower()}/games/archives",
+        headers=headers,
+        timeout=15,
+    )
+    if arch_resp.status_code == 404:
+        raise ValueError(f"Joueur Chess.com introuvable : {username}")
+    arch_resp.raise_for_status()
+
+    archives = arch_resp.json().get("archives", [])
+    pgns = []
+    for archive_url in reversed(archives):
+        games = requests.get(archive_url, headers=headers, timeout=15).json().get("games", [])
+        for g in reversed(games):
+            if g.get("rules") == "chess" and g.get("pgn"):
+                pgns.append(g["pgn"])
+                if len(pgns) >= max_games:
+                    return "\n\n".join(pgns)
+
+    if not pgns:
+        raise ValueError("Aucune partie standard récente trouvée pour ce compte Chess.com.")
+    return "\n\n".join(pgns)
 
 
 if __name__ == "__main__":

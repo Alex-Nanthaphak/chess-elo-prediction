@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-from urllib.parse import quote
 
 import joblib
 import pandas as pd
@@ -9,6 +8,7 @@ import shap
 import streamlit as st
 
 from src.config import CADENCE_ORDER, MODEL_PATH, STOCKFISH_PATH
+from src.data_loader import fetch_chesscom_pgn, fetch_lichess_pgn
 from src.predict import predict_elo_from_pgn
 from src.ui import (
     SHAP_CONFIG,
@@ -33,12 +33,37 @@ from src.ui import (
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 LOGO_PATH = ASSETS_DIR / "knight.png"
-API_USER_AGENT = "ChessEloPredictor (Streamlit portfolio app)"
 
 STOCKFISH_BIN = (
     STOCKFISH_PATH
     or ("/usr/games/stockfish" if os.path.exists("/usr/games/stockfish") else None)
 )
+
+API_URL = os.getenv("API_URL", "").strip().rstrip("/")
+
+
+def _call_api(endpoint: str, payload: dict, pipeline) -> dict:
+    resp = requests.post(f"{API_URL}{endpoint}", json=payload, timeout=180)
+    if not resp.ok:
+        try:
+            detail = resp.json().get("detail", resp.text)
+        except Exception:
+            detail = resp.text
+        raise ValueError(detail)
+
+    data = resp.json()
+    for key in ("games_summary", "profiles_summary", "df_games", "df_profiles"):
+        if isinstance(data.get(key), list):
+            data[key] = pd.DataFrame(data[key])
+
+    df_prof = data.get("df_profiles")
+    if isinstance(df_prof, pd.DataFrame) and not df_prof.empty:
+        num_cols = pipeline["prep"].transformers_[0][2]
+        for col in num_cols:
+            if col in df_prof.columns:
+                df_prof[col] = pd.to_numeric(df_prof[col], errors="coerce")
+
+    return data
 
 st.set_page_config(
     page_title="Prédiction du classement Elo aux échecs",
@@ -58,61 +83,6 @@ def load_pipeline_and_explainer():
     pipeline = joblib.load(MODEL_PATH)
     explainer = shap.TreeExplainer(pipeline["model"])
     return pipeline, explainer
-
-
-def fetch_lichess_pgn(username: str, max_games: int = 10) -> str:
-    clean_user = username.strip()
-    url = f"https://lichess.org/api/games/user/{quote(clean_user)}"
-    resp = requests.get(
-        url,
-        params={
-            "max": max_games,
-            "evals": "true",
-            "clocks": "true",
-            "opening": "true",
-            "perfType": "bullet,blitz,rapid,classical",
-        },
-        headers={"Accept": "application/x-chess-pgn", "User-Agent": API_USER_AGENT},
-        timeout=30,
-    )
-    if resp.status_code == 404:
-        raise ValueError(f"Joueur Lichess introuvable : {clean_user}")
-    if resp.status_code == 429:
-        raise ValueError("Trop de requêtes vers Lichess. Patientez quelques secondes avant de réessayer.")
-    resp.raise_for_status()
-
-    resp.encoding = "utf-8"
-    pgn_text = resp.text.strip()
-    if not pgn_text:
-        raise ValueError(f"Aucune partie standard (Bullet/Blitz/Rapide/Classique) trouvée pour {clean_user}.")
-    return pgn_text
-
-
-def fetch_chesscom_pgn(username: str, max_games: int = 10) -> str:
-    # L'API Chess.com bloque le User-Agent par défaut de requests
-    headers = {"User-Agent": API_USER_AGENT}
-    arch_resp = requests.get(
-        f"https://api.chess.com/pub/player/{username.strip().lower()}/games/archives",
-        headers=headers,
-        timeout=15,
-    )
-    if arch_resp.status_code == 404:
-        raise ValueError(f"Joueur Chess.com introuvable : {username}")
-    arch_resp.raise_for_status()
-
-    archives = arch_resp.json().get("archives", [])
-    pgns = []
-    for archive_url in reversed(archives):
-        games = requests.get(archive_url, headers=headers, timeout=15).json().get("games", [])
-        for g in reversed(games):
-            if g.get("rules") == "chess" and g.get("pgn"):
-                pgns.append(g["pgn"])
-                if len(pgns) >= max_games:
-                    return "\n\n".join(pgns)
-
-    if not pgns:
-        raise ValueError("Aucune partie standard récente trouvée pour ce compte Chess.com.")
-    return "\n\n".join(pgns)
 
 
 def _sync_from_profil():
@@ -136,11 +106,11 @@ st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un mê
 with st.sidebar:
     st.header("Paramètres")
     render_tooltip_label(
-        "Temps d'analyse de Stockfish (s/coup)",
+        "Temps d'analyse de Stockfish (s / coup)",
         "Plus élevé = analyse plus fine, mais plus lente.",
     )
     sf_time = st.slider(
-        "Temps d'analyse Stockfish (s / coup)",
+        "Temps d'analyse de Stockfish (s / coup)",
         min_value=0.01,
         max_value=0.20,
         value=0.05,
@@ -270,27 +240,60 @@ elif run_api or run_upload or run_paste or demo_clicked:
         progress.progress(idx / total, text=f"Partie {idx}/{total} traitée{suffix}")
 
     try:
-        if demo_clicked:
-            source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn")
-        elif run_api:
-            progress.progress(0, text=f"Récupération des parties de {api_user.strip()} sur {platform}...")
-            source_pgn = (
-                fetch_lichess_pgn(api_user, max_games=int(api_max))
-                if platform == "Lichess"
-                else fetch_chesscom_pgn(api_user, max_games=int(api_max))
-            )
-        elif run_upload:
-            source_pgn = upload_pgn
-        else:
-            source_pgn = paste_pgn
+        if API_URL:
+            if run_api:
+                progress.progress(
+                    0.25,
+                    text=f"Récupération et analyse des parties de {api_user.strip()} via l'API...",
+                )
+                results = _call_api(
+                    "/predict/player",
+                    {
+                        "platform": platform,
+                        "username": api_user.strip(),
+                        "max_games": int(api_max),
+                        "time_limit": sf_time,
+                    },
+                    pipeline=pipeline,
+                )
+            else:
+                if demo_clicked:
+                    source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn")
+                elif run_upload:
+                    source_pgn = upload_pgn
+                else:
+                    source_pgn = paste_pgn
 
-        st.session_state["results"] = predict_elo_from_pgn(
-            source_pgn,
-            pipeline=pipeline,
-            stockfish_path=sf_path,
-            time_limit=sf_time,
-            progress_callback=_update_progress,
-        )
+                progress.progress(0.25, text="Analyse des parties en cours via l'API FastAPI...")
+                results = _call_api(
+                    "/predict/pgn",
+                    {"pgn_text": source_pgn, "time_limit": sf_time},
+                    pipeline=pipeline,
+                )
+            progress.progress(1.0, text="Analyse terminée.")
+            st.session_state["results"] = results
+        else:
+            if demo_clicked:
+                source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn")
+            elif run_api:
+                progress.progress(0, text=f"Récupération des parties de {api_user.strip()} sur {platform}...")
+                source_pgn = (
+                    fetch_lichess_pgn(api_user, max_games=int(api_max))
+                    if platform == "Lichess"
+                    else fetch_chesscom_pgn(api_user, max_games=int(api_max))
+                )
+            elif run_upload:
+                source_pgn = upload_pgn
+            else:
+                source_pgn = paste_pgn
+
+            st.session_state["results"] = predict_elo_from_pgn(
+                source_pgn,
+                pipeline=pipeline,
+                stockfish_path=sf_path,
+                time_limit=sf_time,
+                progress_callback=_update_progress,
+            )
         analysis_ok = True
         st.session_state["run_id"] = st.session_state.get("run_id", 0) + 1
         st.session_state["plot_cache"] = {}
@@ -501,44 +504,44 @@ if has_results:
     with tab_board:
         analyzed_games = res.get("analyzed_games", [])
         if analyzed_games:
-         game_labels = [
-             f"#{g['game_id']} · {format_readable_cadence(g['cadence'])} — "
-             f"{g['white']} vs {g['black']} ({g['result']})"
-             for g in analyzed_games
-         ]
-         g_idx = st.selectbox(
-             "Sélectionner une partie :",
-             range(len(analyzed_games)),
-             format_func=lambda i: game_labels[i],
-             key=f"board_game_{run_id}",
-         )
-         game_info = analyzed_games[g_idx]
+            game_labels = [
+                f"#{g['game_id']} · {format_readable_cadence(g['cadence'])} – "
+                f"{g['white']} vs {g['black']} ({g['result']})"
+                for g in analyzed_games
+            ]
+            g_idx = st.selectbox(
+                "Sélectionner une partie :",
+                range(len(analyzed_games)),
+                format_func=lambda i: game_labels[i],
+                key=f"board_game_{run_id}",
+            )
+            game_info = analyzed_games[g_idx]
 
-         moves_cache = st.session_state.setdefault("interactive_moves_cache", {})
-         cache_key = (run_id, game_info["game_id"], sf_time)
-         if cache_key not in moves_cache:
-             with st.spinner("Préparation de l'échiquier interactif..."):
-                 moves_cache[cache_key] = prepare_interactive_moves(
-                     game_info["pgn"],
-                     white_name=game_info["white"],
-                     black_name=game_info["black"],
-                     stockfish_path=sf_path,
-                     time_limit=min(sf_time, 0.04),
-                 )
+            moves_cache = st.session_state.setdefault("interactive_moves_cache", {})
+            cache_key = (run_id, game_info["game_id"], sf_time)
+            if cache_key not in moves_cache:
+                with st.spinner("Préparation de l'échiquier interactif..."):
+                    moves_cache[cache_key] = prepare_interactive_moves(
+                        game_info["pgn"],
+                        white_name=game_info["white"],
+                        black_name=game_info["black"],
+                        stockfish_path=sf_path,
+                        time_limit=sf_time,
+                    )
 
-         main_player_low = st.session_state.get("imported_user")
-        if not main_player_low and not df_profiles.empty:
-            totals = df_profiles.groupby(df_profiles["player_name"].str.lower())["n_games"].sum()
-            top_players = totals[totals == totals.max()].index.tolist()
-            if len(top_players) == 1:
-                main_player_low = top_players[0]
+            main_player_low = st.session_state.get("imported_user")
+            if not main_player_low and not df_profiles.empty:
+                totals = df_profiles.groupby(df_profiles["player_name"].str.lower())["n_games"].sum()
+                top_players = totals[totals == totals.max()].index.tolist()
+                if len(top_players) == 1:
+                    main_player_low = top_players[0]
 
-        default_flip = bool(
-            main_player_low
-            and game_info["black"].strip().lower() == main_player_low
-            and game_info["white"].strip().lower() != main_player_low
-        )
+            default_flip = bool(
+                main_player_low
+                and game_info["black"].strip().lower() == main_player_low
+                and game_info["white"].strip().lower() != main_player_low
+            )
 
-        moves = moves_cache[cache_key]
-        if moves:
-                render_sliding_board_viewer(moves, board_size=420, default_flip=default_flip)
+            moves = moves_cache[cache_key]
+            if moves:
+                    render_sliding_board_viewer(moves, board_size=420, default_flip=default_flip)
