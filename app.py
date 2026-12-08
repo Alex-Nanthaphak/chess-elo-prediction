@@ -8,7 +8,7 @@ import shap
 import streamlit as st
 
 from src.config import CADENCE_ORDER, MODEL_PATH, STOCKFISH_PATH
-from src.data_loader import fetch_chesscom_pgn, fetch_lichess_pgn
+from src.data_loader import fetch_chesscom_avatar, fetch_chesscom_pgn, fetch_lichess_pgn
 from src.predict import predict_elo_from_pgn
 from src.ui import (
     SHAP_CONFIG,
@@ -83,6 +83,11 @@ def load_pipeline_and_explainer():
     pipeline = joblib.load(MODEL_PATH)
     explainer = shap.TreeExplainer(pipeline["model"])
     return pipeline, explainer
+
+
+@st.cache_data(ttl=3600)
+def get_cached_chesscom_avatar(username: str) -> str | None:
+    return fetch_chesscom_avatar(username)
 
 
 def _sync_from_profil():
@@ -347,7 +352,7 @@ if has_results:
     else:
         st.caption(f"{analyzed_txt}.")
 
-    tab_rank, tab_profile, tab_shap, tab_board = st.tabs(["Classement prédit", "Qualité des coups", "Facteurs clés (SHAP)", "Analyse de partie"])
+    tab_rank, tab_profile, tab_shap, tab_board = st.tabs(["Classement prédit", "Profil du joueur", "Facteurs clés (SHAP)", "Analyse de partie"])
 
     with tab_rank:
         imported_user = st.session_state.get("imported_user")
@@ -544,5 +549,34 @@ if has_results:
             )
 
             moves = moves_cache[cache_key]
+            def _lookup_pred_elo(player_name: str, cadence_str: str) -> int | None:
+                cat = cadence_str.split(" (")[0].strip()
+                match = df_profiles[
+                    (df_profiles["player_name"] == player_name)
+                    & (df_profiles["time_category"] == cat)
+                ]
+                if match.empty:
+                    match = df_profiles[df_profiles["player_name"] == player_name]
+                return int(match.iloc[0]["Elo prédit"]) if not match.empty else None
+
+            is_chesscom = "chess.com" in game_info["pgn"][:600].lower()
+            players_meta = {
+                "white": {
+                    "name": game_info["white"],
+                    "elo": _lookup_pred_elo(game_info["white"], game_info["cadence"]),
+                    "avatar": get_cached_chesscom_avatar(game_info["white"]) if is_chesscom else None,
+                },
+                "black": {
+                    "name": game_info["black"],
+                    "elo": _lookup_pred_elo(game_info["black"], game_info["cadence"]),
+                    "avatar": get_cached_chesscom_avatar(game_info["black"]) if is_chesscom else None,
+                },
+            }
+
             if moves:
-                    render_sliding_board_viewer(moves, board_size=420, default_flip=default_flip)
+                render_sliding_board_viewer(
+                    moves,
+                    board_size=420,
+                    default_flip=default_flip,
+                    players_meta=players_meta,
+                )

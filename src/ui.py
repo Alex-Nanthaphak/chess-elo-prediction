@@ -16,7 +16,7 @@ import chess.engine
 import chess.pgn
 import chess.svg
 
-from src.features import cp_to_win_pct
+from src.features import cp_to_win_pct, parse_time_control
 
 CADENCE_ICONS = {
     "Bullet": "🚀",
@@ -25,7 +25,7 @@ CADENCE_ICONS = {
     "Classique": "⏳",
 }
 
-CHART_BG = "#1A1D24"
+CHART_BG = "#222222"
 TEXT_COLOR = "#E0E0E0"
 MUTED_COLOR = "#8B949E"
 
@@ -565,47 +565,109 @@ def plot_shap_waterfall(
     plt.tight_layout()
     return fig
 
+
+def describe_game_outcome(game: chess.pgn.Game, final_board: chess.Board) -> str:
+    h = game.headers
+    res = h.get("Result", "*")
+    raw_term = h.get("Termination", "").lower()
+    winner = "les Blancs" if res == "1-0" else ("les Noirs" if res == "0-1" else None)
+
+    if final_board.is_checkmate() and winner:
+        return f"Fin de partie ({res}) · Victoire pour {winner} par échec et mat"
+    if any(k in raw_term for k in ("time forfeit", "on time", "au temps", "temps écoulé")) and winner:
+        return f"Fin de partie ({res}) · Victoire pour {winner} au temps"
+    if res == "1/2-1/2":
+        if final_board.is_stalemate():
+            return "Fin de partie (½-½) · Partie nulle par pat"
+        if final_board.is_insufficient_material():
+            return "Fin de partie (½-½) · Partie nulle (matériel insuffisant)"
+        return "Fin de partie (½-½) · Partie nulle"
+    if winner:
+        return f"Fin de partie ({res}) · Victoire pour {winner} par abandon"
+    return "Fin de partie"
+
+
+def format_eval_and_desc(cp: float, mate_in: int | None, checkmate_side: str | None = None) -> tuple[str, str]:
+    if checkmate_side:
+        score_txt = "1-0" if checkmate_side == "Blancs" else "0-1"
+        return score_txt, f"échec et mat ({checkmate_side})"
+    if mate_in is not None and mate_in != 0:
+        side = "Blancs" if mate_in > 0 else "Noirs"
+        sign = "" if mate_in > 0 else "-"
+        return f"{sign}M{abs(mate_in)}", f"mat en {abs(mate_in)} pour les {side}"
+    return f"{cp / 100:+.2f}", describe_eval(cp)
+
+
 def extract_game_moves(pgn_text: str) -> list[dict]:
     game = chess.pgn.read_game(io.StringIO(pgn_text))
     if game is None:
         return []
 
+    nodes = list(game.mainline())
+    has_clocks = any(n.clock() is not None for n in nodes)
+    base_t, _, _, _ = parse_time_control(game.headers.get("TimeControl", ""), default_classical=False)
+    init_clk = float(base_t) if (has_clocks and pd.notna(base_t)) else None
+    last_clk = {chess.WHITE: init_clk, chess.BLACK: init_clk}
+
     board = game.board()
     moves = []
     prev_eval = 20.0
+    prev_mate: int | None = None
 
-    for ply, node in enumerate(game.mainline(), start=1):
+    for ply, node in enumerate(nodes, start=1):
         move = node.move
         turn = board.turn
+        side_lbl = "Blancs" if turn == chess.WHITE else "Noirs"
         fen_before = board.fen()
         san = board.san(move)
         board.push(move)
         fen_after = board.fen()
 
+        clk = node.clock()
+        if clk is not None:
+            last_clk[turn] = float(clk)
+
+        checkmate_side = side_lbl if board.is_checkmate() else None
         ev = node.eval()
-        if ev is not None:
+
+        if checkmate_side:
+            curr_eval = 1000.0 if turn == chess.WHITE else -1000.0
+            curr_mate = 0
+        elif ev is not None:
+            curr_mate = ev.white().mate()
             curr_eval = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
         else:
+            curr_mate = None
             curr_eval = prev_eval
 
         sign = 1.0 if turn == chess.WHITE else -1.0
-        cpl = max(0.0, sign * (prev_eval - curr_eval))
+        cpl = 0.0 if checkmate_side else max(0.0, sign * (prev_eval - curr_eval))
 
         moves.append({
             "ply": ply,
             "move_num": (ply + 1) // 2,
             "turn": turn,
-            "side_lbl": "Blancs" if turn == chess.WHITE else "Noirs",
+            "side_lbl": side_lbl,
             "san": san,
             "uci": move.uci(),
             "fen_before": fen_before,
             "fen_after": fen_after,
             "eval_before": prev_eval,
             "eval_after": curr_eval,
+            "mate_before": prev_mate,
+            "mate_after": curr_mate,
+            "checkmate_side": checkmate_side,
+            "white_clk": last_clk[chess.WHITE] if has_clocks else None,
+            "black_clk": last_clk[chess.BLACK] if has_clocks else None,
+            "base_time": init_clk,
             "cpl": cpl,
+            "outcome": None,
         })
         prev_eval = curr_eval
+        prev_mate = curr_mate
 
+    if moves:
+        moves[-1]["outcome"] = describe_game_outcome(game, board)
     return moves
 
 
@@ -694,6 +756,16 @@ def prepare_interactive_moves(
                 best_uci = m["uci"]
                 best_san = m["san"]
 
+            eb_txt, eb_desc = format_eval_and_desc(m["eval_before"], m["mate_before"])
+            ea_txt, ea_desc = format_eval_and_desc(m["eval_after"], m["mate_after"], m["checkmate_side"])
+
+            if m["checkmate_side"]:
+                white_pct = 100.0 if m["checkmate_side"] == "Blancs" else 0.0
+            elif m["mate_after"] is not None and m["mate_after"] != 0:
+                white_pct = 100.0 if m["mate_after"] > 0 else 0.0
+            else:
+                white_pct = float(np.clip(cp_to_win_pct(m["eval_after"]), 5.0, 95.0))
+
             m.update({
                 "best_uci": best_uci,
                 "best_san": best_san or "—",
@@ -704,11 +776,11 @@ def prepare_interactive_moves(
                 "arrow_name": arrow_name,
                 "player": white_name if m["side_lbl"] == "Blancs" else black_name,
                 "slider_lbl": f"{m['move_num']}{dots} {m['san']}",
-                "white_pct": float(np.clip(cp_to_win_pct(m["eval_after"]), 5.0, 95.0)),
-                "eval_before_txt": f"{m['eval_before'] / 100:+.2f}",
-                "eval_after_txt": f"{m['eval_after'] / 100:+.2f}",
-                "eval_before_desc": describe_eval(m["eval_before"]),
-                "eval_after_desc": describe_eval(m["eval_after"]),
+                "white_pct": white_pct,
+                "eval_before_txt": eb_txt,
+                "eval_after_txt": ea_txt,
+                "eval_before_desc": eb_desc,
+                "eval_after_desc": ea_desc,
             })
     finally:
         if engine is not None:
@@ -718,10 +790,14 @@ def prepare_interactive_moves(
 
 
 def render_sliding_board_viewer(
-    moves: list[dict], board_size: int = 420, default_flip: bool = False
+    moves: list[dict],
+    board_size: int = 420,
+    default_flip: bool = False,
+    players_meta: dict | None = None,
 ) -> None:
     pieces_json = json.dumps(_get_piece_svg_data_uris())
     moves_json = json.dumps(moves, ensure_ascii=False).replace("</", "<\\/")
+    players_json = json.dumps(players_meta or {}, ensure_ascii=False).replace("</", "<\\/")
     checked_attr = "checked" if default_flip else ""
     flipped_js = "true" if default_flip else "false"
 
@@ -899,35 +975,65 @@ def render_sliding_board_viewer(
       }}
       .eval-line {{ font-size: 13px; color: #9CA3AF; line-height: 1.45; }}
       .eval-line strong {{ color: #E5E7EB; }}
-      .kbd-hint {{
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-        font-size: 12.5px;
-        color: #9CA3AF;
-        margin-top: 2px;
+
+      .board-col {{ display: flex; flex-direction: column; gap: 6px; }}
+      .eval-bar {{ margin-top: 48px; }}
+      .player-bar {{
+        height: 42px; display: flex; align-items: center; gap: 8px;
+        width: {board_size}px; overflow: hidden;
       }}
-      .kbd-hint kbd {{
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 24px;
-        height: 22px;
-        padding: 0 6px;
-        font-family: inherit;
-        font-size: 12px;
-        font-weight: 700;
-        color: #E8E8E8;
-        background: #2C2C2C;
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-bottom: 2px solid rgba(255, 255, 255, 0.28);
-        border-radius: 5px;
-        line-height: 1;
+      .p-avatar {{
+        width: 38px; height: 38px; border-radius: 5px; object-fit: cover;
+        background: #2C2C2C; border: 1px solid rgba(255,255,255,0.14);
+        display: flex; align-items: center; justify-content: center;
+        font-size: 14px; font-weight: 700; color: #D1D5DB; flex-shrink: 0;
       }}
-      .kbd-sep {{
-        color: #4B5563;
-        margin: 0 2px;
+      .p-info {{ display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.15; }}
+      .p-head {{ display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }}
+      .p-name {{ font-size: 13.5px; font-weight: 700; color: #FAFAFA; overflow: hidden; text-overflow: ellipsis; }}
+      .p-elo {{ font-size: 12px; color: #9CA3AF; }}
+      .p-cap {{ display: flex; align-items: center; height: 20px; margin-top: 2px; }}
+      .p-cap img {{ width: 19px; height: 19px; margin-right: -5px; }}
+      .p-cap img.cap-sep {{ margin-left: 7px; }}
+      .p-cap img.cap-black {{
+        filter: drop-shadow(0 0 0.9px rgba(255, 255, 255, 0.92))
+                drop-shadow(0 0 1.4px rgba(255, 255, 255, 0.45));
+      }}
+      .p-adv {{ font-size: 12px; font-weight: 700; color: #D1D5DB; margin-left: 10px; }}
+      .p-clock {{
+        margin-left: auto; flex-shrink: 0;
+        display: inline-flex; align-items: center; gap: 6px;
+        min-width: 78px; justify-content: flex-end;
+        padding: 5px 10px; border-radius: 6px;
+        font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+        border: 1px solid transparent;
+      }}
+      .p-clock.side-white {{
+        background: #8E8E8E; color: #262626;
+      }}
+      .p-clock.side-white.active {{
+        background: #FFFFFF; color: #1A1D24;
+      }}
+      .p-clock.side-black {{
+        background: #2B2B2B; color: #8B8B8B;
+        border-color: rgba(255, 255, 255, 0.08);
+      }}
+      .p-clock.side-black.active {{
+        background: #121212; color: #FFFFFF;
+        border-color: rgba(255, 255, 255, 0.28);
+      }}
+      .p-clock.low {{
+        background: #5C2323; color: #D9A3A3;
+        border-color: rgba(231, 76, 60, 0.35);
+      }}
+      .p-clock.low.active {{
+        background: #C0392B; color: #FFFFFF;
+        border-color: transparent;
+      }}
+      .outcome-pill {{
+        padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
+        color: #E5E7EB; background: rgba(255,255,255,0.06);
+        border: 1px solid rgba(255,255,255,0.14);
       }}
 
       @media (max-width: 760px) {{
@@ -935,6 +1041,7 @@ def render_sliding_board_viewer(
         .board-zone {{ width: 100%; justify-content: center; }}
         .board {{ width: min({board_size}px, calc(100vw - 54px)); height: min({board_size}px, calc(100vw - 54px)); }}
         .eval-bar {{ height: min({board_size}px, calc(100vw - 54px)); }}
+        .player-bar {{ width: min({board_size}px, calc(100vw - 54px)); }}
         .ctrl {{ width: 100%; }}
       }}
     </style>
@@ -947,10 +1054,14 @@ def render_sliding_board_viewer(
           <div id="barBot"></div>
           <span class="eval-score" id="evalScore"></span>
         </div>
-        <div class="board">
-          <div class="squares" id="squares"></div>
-          <div class="pieces" id="pieces"></div>
-          <svg class="arrows" id="arrows" viewBox="0 0 800 800"></svg>
+        <div class="board-col">
+          <div class="player-bar" id="playerTop"></div>
+          <div class="board">
+            <div class="squares" id="squares"></div>
+            <div class="pieces" id="pieces"></div>
+            <svg class="arrows" id="arrows" viewBox="0 0 800 800"></svg>
+          </div>
+          <div class="player-bar" id="playerBot"></div>
         </div>
       </div>
 
@@ -999,19 +1110,17 @@ def render_sliding_board_viewer(
         </div>
 
         <div class="eval-line" id="evalLine"></div>
-        <div class="kbd-hint">
-          <span>Raccourcis :</span>
-          <kbd>←</kbd><span>Coup précédent</span>
-          <span class="kbd-sep">·</span>
-          <kbd>→</kbd><span>Coup suivant</span>
-        </div>
+        <div class="outcome-pill" id="outcomePill" style="display:none;"></div>
       </div>
     </div>
 
     <script>
       const PIECES = {pieces_json};
       const MOVES = {moves_json};
+      const PLAYERS = {players_json};
       const FILES = "abcdefgh";
+      const START_COUNTS = {{ P: 8, N: 2, B: 2, R: 2, Q: 1, p: 8, n: 2, b: 2, r: 2, q: 1 }};
+      const MAT_VALS = {{ p: 1, n: 3, b: 3, r: 5, q: 9 }};
 
       let curIdx = 0;
       let flipped = {flipped_js};
@@ -1120,6 +1229,90 @@ def render_sliding_board_viewer(
         el.style.transform = "translate(0, 0)";
       }}
 
+      const CLOCK_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5" stroke-linecap="round"/></svg>`;
+
+      function formatClock(sec) {{
+        if (sec === null || sec === undefined) return "";
+        const s = Math.max(0, sec);
+        const hrs = Math.floor(s / 3600);
+        const mins = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        if (hrs > 0) {{
+          return `${{hrs}}:${{String(mins).padStart(2, "0")}}:${{String(Math.floor(rem)).padStart(2, "0")}}`;
+        }}
+        if (s < 20 && Math.abs(rem - Math.round(rem)) > 0.01) {{
+          return `${{mins}}:${{rem.toFixed(1).padStart(4, "0")}}`;
+        }}
+        return `${{mins}}:${{String(Math.floor(rem)).padStart(2, "0")}}`;
+      }}
+
+      function renderPlayerBars(boardPieces, m) {{
+        const cur = {{}};
+        let wMat = 0, bMat = 0;
+        for (const p of boardPieces) {{
+          cur[p.sym] = (cur[p.sym] || 0) + 1;
+          const v = MAT_VALS[p.sym.toLowerCase()] || 0;
+          if (p.sym === p.sym.toUpperCase()) wMat += v;
+          else bMat += v;
+        }}
+
+        const capByWhite = [];
+        for (const sym of ["p", "n", "b", "r", "q"]) {{
+          const missing = Math.max(0, START_COUNTS[sym] - (cur[sym] || 0));
+          for (let i = 0; i < missing; i++) capByWhite.push(sym);
+        }}
+        const capByBlack = [];
+        for (const sym of ["P", "N", "B", "R", "Q"]) {{
+          const missing = Math.max(0, START_COUNTS[sym] - (cur[sym] || 0));
+          for (let i = 0; i < missing; i++) capByBlack.push(sym);
+        }}
+
+        const activeSide = m.outcome ? null : (m.side_lbl === "Blancs" ? "black" : "white");
+
+        function fillBar(elId, side) {{
+          const meta = PLAYERS[side] || {{ name: side === "white" ? whitePlayer : blackPlayer }};
+          const caps = side === "white" ? capByWhite : capByBlack;
+          const adv = side === "white" ? (wMat - bMat) : (bMat - wMat);
+          const initial = (meta.name || "?").trim().charAt(0).toUpperCase();
+          const avatarHtml = meta.avatar
+            ? `<img class="p-avatar" src="${{meta.avatar}}" alt="" />`
+            : `<div class="p-avatar">${{initial}}</div>`;
+          const eloHtml = meta.elo ? `<span class="p-elo">(~${{meta.elo}})</span>` : "";
+
+          const capsHtml = caps.map((s, idx) => {{
+            const cls = [];
+            if (s === s.toLowerCase()) cls.push("cap-black");
+            if (idx > 0 && caps[idx - 1] !== s) cls.push("cap-sep");
+            const attr = cls.length ? ` class="${{cls.join(" ")}}"` : "";
+            return `<img src="${{PIECES[s]}}"${{attr}} alt="" />`;
+          }}).join("");
+
+          const advHtml = adv > 0 ? `<span class="p-adv">+${{adv}}</span>` : "";
+
+          const clkSec = side === "white" ? m.white_clk : m.black_clk;
+          const isActive = side === activeSide;
+          const baseT = m.base_time;
+          const isLow = clkSec !== null && clkSec !== undefined && (
+            clkSec < 10 || (baseT !== null && baseT !== undefined && clkSec < 0.1 * baseT)
+          );
+          const sideCls = side === "white" ? "side-white" : "side-black";
+          const clkClasses = ["p-clock", sideCls];
+          if (isActive) clkClasses.push("active");
+          if (isLow) clkClasses.push("low");
+          const clkHtml = (clkSec !== null && clkSec !== undefined)
+            ? `<div class="${{clkClasses.join(" ")}}">${{isActive ? CLOCK_SVG : ""}}<span>${{formatClock(clkSec)}}</span></div>`
+            : "";
+
+          document.getElementById(elId).innerHTML =
+            `${{avatarHtml}}<div class="p-info">` +
+            `<div class="p-head"><span class="p-name">${{meta.name}}</span>${{eloHtml}}</div>` +
+            `<div class="p-cap">${{capsHtml}}${{advHtml}}</div></div>${{clkHtml}}`;
+        }}
+
+        fillBar("playerTop", flipped ? "white" : "black");
+        fillBar("playerBot", flipped ? "black" : "white");
+      }}
+
       function render(animMode, undoneMove) {{
         const m = MOVES[curIdx];
         const fromSq = parseSq(m.uci.slice(0, 2));
@@ -1150,6 +1343,7 @@ def render_sliding_board_viewer(
         const piecesEl = document.getElementById("pieces");
         piecesEl.innerHTML = "";
         const boardPieces = parseFen(m.fen_after);
+        renderPlayerBars(boardPieces, m);
         const domBySq = {{}};
         const symBySq = {{}};
 
@@ -1212,13 +1406,19 @@ def render_sliding_board_viewer(
           scoreEl.style.bottom = wAhead ? "auto" : "5px";
         }}
         scoreEl.style.color = wAhead ? "#1A1D24" : "#F3F4F6";
-        const evalPawns = Math.round(m.eval_after / 10) / 10;
-        if (evalPawns === 0) {{
-          scoreEl.textContent = "0.0";
+        if (m.checkmate_side) {{
+          scoreEl.textContent = m.checkmate_side === "Blancs" ? "1-0" : "0-1";
+        }} else if (m.mate_after !== null && m.mate_after !== 0) {{
+          scoreEl.textContent = `M${{Math.abs(m.mate_after)}}`;
         }} else {{
-          const sign = evalPawns > 0 ? "+" : "-";
-          const absVal = Math.abs(evalPawns);
-          scoreEl.textContent = `${{sign}}${{absVal >= 10 ? absVal.toFixed(0) : absVal.toFixed(1)}}`;
+          const evalPawns = Math.round(m.eval_after / 10) / 10;
+          if (evalPawns === 0) {{
+            scoreEl.textContent = "0.0";
+          }} else {{
+            const sign = evalPawns > 0 ? "+" : "-";
+            const absVal = Math.abs(evalPawns);
+            scoreEl.textContent = `${{sign}}${{absVal >= 10 ? absVal.toFixed(0) : absVal.toFixed(1)}}`;
+          }}
         }}
 
         slider.value = curIdx;
@@ -1238,6 +1438,14 @@ def render_sliding_board_viewer(
         document.getElementById("evalLine").innerHTML =
           `Évaluation : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}}) ` +
           `→ <strong>${{m.eval_after_txt}}</strong> (${{m.eval_after_desc}})`;
+
+        const outEl = document.getElementById("outcomePill");
+        if (m.outcome) {{
+          outEl.textContent = `🏁 ${{m.outcome}}`;
+          outEl.style.display = "block";
+        }} else {{
+          outEl.style.display = "none";
+        }}
 
         document.getElementById("btnFirst").disabled = curIdx === 0;
         document.getElementById("btnPrev").disabled = curIdx === 0;
@@ -1272,4 +1480,4 @@ def render_sliding_board_viewer(
     </body>
     </html>
     """
-    components.html(html, height=board_size + 28, scrolling=False)
+    components.html(html, height=board_size + 128, scrolling=False)

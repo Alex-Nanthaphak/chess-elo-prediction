@@ -167,6 +167,20 @@ def fetch_chesscom_pgn(username: str, max_games: int = 10) -> str:
     return "\n\n".join(pgns)
 
 
+def fetch_chesscom_avatar(username: str) -> str | None:
+    try:
+        resp = requests.get(
+            f"https://api.chess.com/pub/player/{username.strip().lower()}",
+            headers={"User-Agent": API_USER_AGENT},
+            timeout=5,
+        )
+        if resp.ok:
+            return resp.json().get("avatar")
+    except Exception:
+        pass
+    return None
+
+
 if __name__ == "__main__":
     df = load_or_collect_dataset()
     n_games_profile = int(df["n_games"].median())
