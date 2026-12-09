@@ -110,6 +110,50 @@ La MAE diminue à mesure que la cadence s'allonge, passant de 169.1 Elo en Bulle
 
 Les meilleures performances sont obtenues sur les tranches intermédiaires, entre 1400 et 2000 Elo, avec une MAE d'environ 140 Elo. Les erreurs sont plus importantes en dessous de 1400 Elo, particulièrement sous les 1000 Elo,  en raison d'une plus forte variabilité d'une partie à l'autre (gaffes fréquentes) et d'un effectif plus restreint. Au-delà de 2000 Elo, l'augmentation de l'erreur peut notamment s'expliquer par la difficulté à distinguer des niveaux de jeu élevés, pour lesquels les différences reposent davantage sur des nuances positionnelles et stratégiques.
 
+## 5. Architecture et application
+
+### Architecture logicielle
+
+L'application repose sur une architecture découplée en deux services, conteneurisée avec **Docker** et orchestrée via **Docker Compose** :
+
+```text
+┌───────────────────────────┐        Requêtes HTTP (JSON)        ┌───────────────────────────┐
+│   Interface : Streamlit   │ ─────────────────────────────────► │       API : FastAPI       │
+│   app.py + src/ui.py      │ ◄───────────────────────────────── │       src/api.py          │
+└───────────────────────────┘        Résultats d'analyse         └───────────────────────────┘
+                                                                               │
+                                                                               ▼
+                                                                 ┌───────────────────────────┐
+                                                                 │       Inférence :         │
+                                                                 │       src/predict.py      │
+                                                                 └───────────────────────────┘
+```
+
+- **Backend d'inférence (FastAPI) :** expose le modèle entraîné et l'analyse Stockfish via une API REST documentée automatiquement (Swagger UI).
+- **Interface utilisateur (Streamlit) :** communique avec l'API lorsque la variable d'environnement API_URL est renseignée (en local ou via Docker Compose). En son absence, l'application bascule automatiquement en mode autonome local afin de rester déployable directement sur Streamlit Community Cloud.
+- **Conteneurisation (Docker) :** l'image intègre l'environnement Python, le moteur Stockfish, le code applicatif et le modèle entraîné, permettant de démarrer l'ensemble des services en une seule commande.
+
+#### Principaux endpoints de l'API
+
+| Méthode | Endpoint | Description |
+| :--- | :--- | :--- |
+| GET | /health | Vérifie l'état du serveur, le chargement du modèle et la disponibilité de Stockfish |
+| POST | /predict/pgn | Analyse un texte PGN brut et retourne les prédictions Elo ainsi que les statistiques |
+| POST | /predict/player | Récupère les dernières parties d'un joueur (Lichess ou Chess.com) et lance la prédiction |
+
+---
+
+### Fonctionnalités de l'interface
+
+L'application propose plusieurs méthodes d'importation des parties : recherche par pseudo sur **Lichess** ou **Chess.com** (jusqu'aux 20 dernières parties), import de fichiers .pgn / .txt, collage de texte PGN brut ou test sur des exemples de parties intégrés. Le temps d'analyse par coup accordé à Stockfish est configurable depuis la barre latérale.
+
+Les résultats sont organisés en quatre onglets :
+
+- **Classement prédit :** affiche l'Elo prédit, le nombre de parties, la précision moyenne et l'ACPL moyen pour chaque couple (joueur, cadence). Un tableau complémentaire détaille les résultats partie par partie.
+- **Profil du joueur :** affiche une carte de synthèse composée de 6 scores sur 99 (*Ouverture, Milieu de jeu, Finale, Solidité, Régularité, Gestion du temps*), la répartition des erreurs et l'ACPL par phase de jeu.
+- **Facteurs clés (SHAP) :** présente un graphique *waterfall* issu de *shap.TreeExplainer* détaillant l'impact positif ou négatif de chaque variable sur la prédiction finale du profil sélectionné.
+- **Analyse de partie :** propose un échiquier interactif couplé à Stockfish avec une barre d'évaluation en direct, une classification des coups (*Meilleur coup, Bon coup, Imprécision, Erreur, Gaffe*) et des raccourcis permettant de naviguer directement entre les erreurs du joueur.
+
 ## 6. Structure du projet
 
 ```text
