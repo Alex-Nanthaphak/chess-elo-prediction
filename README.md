@@ -1,4 +1,4 @@
-# <img src="assets/knight.png" width="32" style="vertical-align: middle;" alt="Logo"/> Prédiction du classement Elo aux échecs
+# <img src="assets/knight.png" width="32" align="absmiddle" alt="Logo"/> Prédiction du classement Elo aux échecs
 
 > **Démo en ligne :** [Tester l'application sur Streamlit](https://alex-chess-elo-prediction.streamlit.app/)
 
@@ -6,18 +6,18 @@ Ce projet vise à prédire le classement Elo des joueurs d'échecs à partir de 
 
 La solution combine un modèle **CatBoost** et l'analyse des coups par le moteur **Stockfish** afin d'estimer le niveau des joueurs à partir d'indicateurs tels que la qualité des coups, la régularité du jeu et la gestion du temps, tout en expliquant chaque prédiction grâce à **SHAP**.
 
-Le projet intègre un suivi des expérimentations avec **MLflow** lors de l'entraînement. L'application, conteneurisée avec **Docker**, expose ensuite le modèle via une API **FastAPI** couplée à une interface utilisateur interactive développée avec **Streamlit**.
+Les expérimentations sont suivies avec **MLflow**, et l'application, conteneurisée avec **Docker**, déploie ensuite le modèle à travers une API **FastAPI** et une interface interactive **Streamlit**.
 
 ## 1. Données et collecte
 
-Les données d'entraînement sont issues des archives publiques de Lichess (mois d'octobre 2026) au format compressé `.pgn.zst`. Afin d'éviter le téléchargement et la décompression complète de fichiers volumineux sur disque, les archives sont traitées directement en streaming.
+Les données d'entraînement proviennent des archives publiques de Lichess (mois d'octobre 2026) au format compressé `.pgn.zst`. Afin d'éviter le téléchargement et la décompression de fichiers volumineux, les archives sont traitées directement en streaming.
 
 Seules les parties satisfaisant les critères suivants sont conservées :
-- parties en variante standard comportant les temps à la pendule (`[%clk]`) et les évaluations Stockfish (`[%eval]`) ;
+- variante standard intégrant les temps à la pendule (`[%clk]`) et les évaluations Stockfish (`[%eval]`) ;
 - durée d'au moins 10 coups complets (20 demi-coups) ;
 - joueurs au classement Elo compris entre 400 et 3200 (hors classements provisoires des nouveaux comptes).
 
-La performance d'un joueur pouvant varier d'une partie à l'autre, les observations sont regroupées par couple (joueur, cadence) afin de constituer des profils statistiques plus représentatifs. Chaque profil regroupe exactement **15 parties** d'un même joueur pour une cadence donnée. Le jeu de données final comprend ainsi **8 000 profils** (soit **120 000 parties**), répartis comme suit :
+La performance d'un joueur pouvant varier d'une partie à l'autre, les observations sont regroupées par couple (joueur, cadence) afin de constituer des profils plus représentatifs. Chaque profil regroupe exactement **15 parties** d'un même joueur pour une cadence donnée. Le jeu de données final comprend ainsi **8 000 profils** (soit **120 000 parties**), répartis comme suit :
 
 | Cadence | Profils collectés | Parties par profil | Total de parties |
 | :--- | :---: | :---: | :---: |
@@ -27,41 +27,37 @@ La performance d'un joueur pouvant varier d'une partie à l'autre, les observati
 | Classique | 500 | 15 | 7 500 |
 | **Total** | **8 000** | **15** | **120 000** |
 
-> **Note :** le nombre de profils en Classique est volontairement limité à 500. Les parties longues annotées étant nettement moins fréquentes que les autres cadences sur Lichess, ce quota permet de conserver une représentation exploitable de cette cadence sans allonger excessivement le temps de collecte.
+> **Note :** la cadence Classique est volontairement limitée à 500 profils. Les parties longues annotées étant nettement moins fréquentes que les autres cadences sur Lichess, ce quota préserve une représentation exploitable sans allonger excessivement le temps de collecte.
 
-Contrairement à l'entraînement, la prédiction fonctionne dès une seule partie et accepte des fichiers PGN incomplets : les évaluations manquantes sont calculées automatiquement par Stockfish, tandis que l'absence de cadence ou de temps à la pendule est gérée par le pipeline de prétraitement (avec un impact sur la précision de la prédiction).
+Contrairement à l'entraînement, la prédiction fonctionne dès une seule partie et accepte des fichiers PGN incomplets (au prix d'une baisse de précision) : les évaluations manquantes sont calculées par Stockfish, tandis que l'absence de cadence ou de temps à la pendule est gérée par le pipeline de prétraitement.
 
 ## 2. Feature engineering
 
-À partir des parties annotées par Stockfish, des variables explicatives sont extraites pour chaque partie, puis agrégées à l'échelle de chaque profil (joueur, cadence) à l'aide de statistiques descriptives (moyenne, médiane, écart-type et taux). Cette agrégation permet de caractériser à la fois le niveau de jeu moyen et la régularité du joueur.
+À partir des parties annotées par Stockfish, des variables explicatives sont extraites pour chaque partie puis agrégées par profil (joueur, cadence) à l'aide de statistiques descriptives (moyenne, médiane, écart-type et taux). Cette agrégation permet de caractériser à la fois le niveau de jeu moyen et la régularité du joueur.
 
 Les variables construites sont réparties en quatre familles :
-- **Qualité de jeu :** précision ([formule Lichess](https://lichess.org/page/accuracy)), ACPL (perte moyenne par rapport au coup optimal, mesurée en centipions, 100 cp = valeur d'un pion) calculée globalement et par phase de jeu (ouverture, milieu de jeu et finale) et fréquence des imprécisions (50–99 cp), erreurs (100–199 cp) et gaffes (≥ 200 cp).
-- **Structure et dynamique du jeu :** régularité de la qualité des coups, score moyen, longueur des parties, écart matériel final, fréquence et moment du roque, répartition des issues (*abandon, échec et mat, nulle et temps écoulé*).
+- **Qualité de jeu :** précision ([formule Lichess](https://lichess.org/page/accuracy)), ACPL (perte moyenne par rapport au coup optimal, mesurée en centipions, 100 cp = 1 pion) global et par phase de jeu (ouverture, milieu de jeu et finale) ainsi que les taux d'imprécisions (50–99 cp), d'erreurs (100–199 cp) et de gaffes (≥ 200 cp).
+- **Structure et dynamique du jeu :** score moyen, longueur des parties, écart matériel final, fréquence et moment du roque, répartition des issues (*abandon, échec et mat, nulle et temps écoulé*).
 - **Ouvertures :** code ECO de l'ouverture principale et diversité des ouvertures jouées.
-- **Gestion du temps :** cadence, temps initial, incrément, temps moyen et variabilité de réflexion par coup, temps consacré à l'ouverture, temps restant en fin de partie et fréquence des situations de zeitnot (< 10 s ou < 10 % du temps initial).
+- **Gestion du temps :** cadence, temps initial, incrément, moyenne et variabilité du temps par coup, temps consacré à l'ouverture, temps restant en fin de partie et fréquence des situations de zeitnot (< 10 s ou < 10 % du temps initial).
 
 Lichess appariant des joueurs de niveau proche, l'Elo de l'adversaire est exclu des variables explicatives.
 
-Les variables catégorielles sont encodées directement dans le pipeline de prétraitement : *One-Hot Encoding* pour la cadence et *Target Encoding* pour le code ECO, afin de limiter la dimensionnalité.
-
-Les valeurs manquantes, principalement liées à des situations de jeu non rencontrées (par exemple l'absence de roque ou une finale non atteinte sur une partie courte), sont imputées au sein même du pipeline (par la médiane pour les variables numériques et par la valeur la plus fréquente pour les variables catégorielles).
+Le pipeline intègre directement l'encodage catégoriel (*One-Hot Encoding* pour la cadence, *Target Encoding* pour le code ECO) ainsi que l'imputation des valeurs manquantes, dues à l'absence de roque ou de phase finale, par la médiane (numériques) ou le mode (catégorielles).
 
 ## 3. Méthodologie
 
-L'entraînement et l'évaluation du modèle reposent sur un protocole visant à prévenir les fuites de données et assurer la reproductibilité des expérimentations.
+L'entraînement et l'évaluation des modèles reposent sur un protocole visant à prévenir les fuites de données et assurer la reproductibilité des expérimentations.
 
-- **Découpage et validation croisée par joueur :** un même joueur pouvant disposer de plusieurs profils (un par cadence), le jeu de données est réparti en ensembles d'entraînement (80 %) et de test (20 %) via *GroupShuffleSplit*, en regroupant les observations par joueur. La comparaison et la sélection des modèles s'appuient sur une validation croisée *GroupKFold* à 5 plis, garantissant qu'un même joueur n'apparaît jamais simultanément en entraînement, en validation ou en test.
-- **Comparaison des modèles :** cinq algorithmes sont évalués sur les mêmes plis au sein d'un pipeline scikit-learn unifié : une baseline (moyenne), une régression linéaire régularisée (Ridge) et trois modèles de gradient boosting (XGBoost, LightGBM et CatBoost). La métrique principale est l'erreur absolue moyenne (**MAE**, exprimée en points Elo), complétée par la racine de l'erreur quadratique moyenne (**RMSE**) et le coefficient de détermination (**R²**).
-- **Optimisation des hyperparamètres :** à l'issue du benchmark, **CatBoost**, le modèle le plus performant, est retenu pour une optimisation bayésienne avec **Optuna** (algorithme TPE). Ses principaux hyperparamètres sont ajustés par validation croisée, avant un ré-entraînement final sur l'ensemble des données d'entraînement et une évaluation sur le jeu de test.
-- **Suivi des expérimentations :** l'ensemble du processus d'entraînement est suivi avec **MLflow**. Les modèles du benchmark, les essais Optuna (enregistrés sous forme de runs imbriqués), ainsi que le pipeline final et ses rapports d'erreur par cadence et par tranche d'Elo sont centralisés pour faciliter la comparaison et le suivi des versions.
-- **Explicabilité :** l'interprétation des prédictions repose sur **SHAP** (*TreeExplainer*), qui quantifie la contribution de chaque variable à l'Elo prédit. Ces contributions permettent d'identifier et de visualiser, à l'échelle individuelle, les facteurs influençant la prédiction pour chaque profil.
+- **Découpage et validation croisée par joueur :** un joueur pouvant cumuler plusieurs profils (un par cadence), les données sont divisées en ensembles d'entraînement (80 %) et de test (20 %) via *GroupShuffleSplit*. Les modèles sont ensuite évalués par validation croisée *GroupKFold* à 5 plis, garantissant qu'un même joueur n'apparaît jamais simultanément en entraînement, en validation ou en test.
+- **Comparaison des modèles :** cinq algorithmes (baseline par la moyenne, régression Ridge, XGBoost, LightGBM et CatBoost) sont comparés sur des plis identiques au sein d'un pipeline *scikit-learn* unifié. Les performances sont mesurées principalement par la **MAE** (en points Elo), complétée par la RMSE et le R².
+- **Optimisation des hyperparamètres :** à l'issue du benchmark, **CatBoost** est retenu pour une optimisation bayésienne avec **Optuna** (algorithme TPE). Ses principaux hyperparamètres sont ajustés par validation croisée, avant un ré-entraînement complet et une évaluation sur le jeu de test.
+- **Suivi avec MLflow :** l'ensemble des expérimentations (modèles du benchmark, essais imbriqués Optuna, pipeline final et rapports d'erreur par cadence et tranche d'Elo) est centralisé pour faciliter la comparaison et le suivi des versions.
+- **Explicabilité :** l'outil **SHAP** (*TreeExplainer*) quantifie l'impact de chaque variable sur l'Elo prédit, permettant d'interpréter les facteurs clés à l'échelle de chaque profil.
 
 ## 4. Résultats
 
 ### Comparaison des modèles (validation croisée à 5 plis)
-
-Les cinq modèles sont évalués sur les mêmes plis de validation croisée (GroupKFold groupé par joueur) sur l'ensemble d'entraînement :
 
 | Modèle | MAE (Elo) | RMSE (Elo) | R² |
 | :--- | :---: | :---: | :---: |
@@ -71,13 +67,13 @@ Les cinq modèles sont évalués sur les mêmes plis de validation croisée (Gro
 | Ridge | 211.8 | 269.7 | 0.628 |
 | Baseline (moyenne) | 361.3 | 442.4 | -0.001 |
 
-Les modèles de gradient boosting surpassent nettement la régression linéaire (Ridge), ce qui suggère des relations non linéaires entre les caractéristiques du jeu et le classement Elo. **CatBoost** obtient les meilleurs résultats sur l'ensemble des métriques. L'optimisation bayésienne avec **Optuna** permet ensuite de réduire sa MAE en validation croisée à **155.4 Elo**.
+Les modèles de gradient boosting surpassent nettement la régression Ridge, ce qui suggère des relations non linéaires entre les caractéristiques du jeu et le classement Elo. **CatBoost** obtient les meilleurs résultats sur l'ensemble des métriques. L'optimisation bayésienne avec **Optuna** permet ensuite de réduire sa MAE en validation croisée à **155.4 Elo**.
 
 ---
 
 ### Performances sur le jeu de test
 
-Le modèle CatBoost optimisé est ré-entraîné sur l'ensemble des données d'entraînement puis évalué sur le jeu de test (1 605 profils de joueurs jamais vus lors de l'entraînement) :
+Le modèle optimisé est ré-entraîné sur l'ensemble des données d'entraînement puis évalué sur le jeu de test (1 605 profils) :
 
 | Modèle | MAE (Elo) | RMSE (Elo) | R² |
 | :--- | :---: | :---: | :---: |
@@ -99,7 +95,7 @@ Le modèle réduit la MAE de **58 %** par rapport à la baseline et explique **8
 | Rapide | 515 | 142.9 |
 | Classique | 84 | 109.1 |
 
-La MAE diminue à mesure que la cadence s'allonge, passant de 169.1 Elo en Bullet à 109.1 Elo en Classique. Cette tendance peut notamment s'expliquer par la pression temporelle plus importante aux cadences rapides, susceptible d'accentuer la variabilité des décisions et des performances d'une partie à l'autre. À l'inverse, les cadences plus longues permettent davantage de réflexion, ce qui peut rendre les indicateurs de qualité de jeu plus représentatifs du niveau du joueur.
+La MAE diminue à mesure que la cadence s'allonge, passant de 169.1 Elo en Bullet à 109.1 Elo en Classique. Dans les cadences courtes, la pression temporelle accroît la variabilité des décisions et des performances d'une partie à l'autre. À l'inverse, les cadences plus lentes permettent davantage de réflexion, ce qui stabilise la qualité des coups et reflète plus fidèlement le niveau du joueur.
 
 #### Par tranche d'Elo (jeu de test)
 
@@ -114,13 +110,13 @@ La MAE diminue à mesure que la cadence s'allonge, passant de 169.1 Elo en Bulle
 | 2000 – 2200 | 216 | 151.0 |
 | 2200+ | 255 | 155.7 |
 
-Les meilleures performances sont obtenues sur les tranches intermédiaires, entre 1400 et 2000 Elo, avec une MAE d'environ 140 Elo. Les erreurs sont plus importantes en dessous de 1400 Elo, particulièrement sous les 1000 Elo, en raison d'une plus forte variabilité d'une partie à l'autre (gaffes fréquentes) et d'un effectif plus restreint. Au-delà de 2000 Elo, l'augmentation de l'erreur peut notamment s'expliquer par la difficulté à distinguer des niveaux de jeu élevés, pour lesquels les différences reposent davantage sur des nuances positionnelles et stratégiques.
+Les meilleures performances sont obtenues sur les tranches intermédiaires, entre 1400 et 2000 Elo, avec une MAE d'environ 140 Elo. Les erreurs sont plus importantes en dessous de 1400 Elo, particulièrement sous les 1000 Elo, en raison d'une forte irrégularité d'une partie à l'autre (gaffes fréquentes) et d'un effectif plus restreint. Au-delà de 2000 Elo, les écarts de niveau reposent sur de fines nuances positionnelles et stratégiques, plus difficiles à discriminer via des statistiques agrégées.
 
 ## 5. Architecture et application
 
 ### Architecture logicielle
 
-L'application repose sur une architecture découplée en deux services, conteneurisée avec **Docker** et orchestrée via **Docker Compose** :
+L'application s'appuie sur deux services découplés, conteneurisés avec **Docker** et orchestrés via **Docker Compose** :
 
 ```text
 ┌───────────────────────────┐        Requêtes HTTP (JSON)        ┌───────────────────────────┐
@@ -137,15 +133,15 @@ L'application repose sur une architecture découplée en deux services, conteneu
 ```
 
 - **Backend d'inférence (FastAPI) :** expose le modèle entraîné et l'analyse Stockfish via une API REST documentée automatiquement (Swagger UI).
-- **Interface utilisateur (Streamlit) :** communique avec l'API lorsque la variable d'environnement `API_URL` est renseignée (en local ou via Docker Compose). En son absence, l'application bascule automatiquement en mode autonome local afin de rester déployable directement sur Streamlit Community Cloud.
-- **Conteneurisation (Docker) :** l'image intègre l'environnement Python, le moteur Stockfish, le code applicatif et le modèle entraîné, permettant de démarrer l'ensemble des services en une seule commande.
+- **Interface utilisateur (Streamlit) :** communique avec l'API lorsque la variable d'environnement `API_URL` est renseignée (en local ou via Docker Compose). En son absence, l'application bascule automatiquement en mode autonome pour un déploiement direct sur Streamlit Community Cloud.
+- **Conteneurisation (Docker) :** embarque l'environnement Python, le moteur Stockfish, le code source et le modèle entraîné au sein d'une même image, permettant de démarrer l'ensemble des services en une seule commande.
 
 #### Principaux endpoints de l'API
 
 | Méthode | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Vérifie l'état du serveur, le chargement du modèle et la disponibilité de Stockfish |
-| `POST` | `/predict/pgn` | Analyse un texte PGN brut et retourne les prédictions Elo ainsi que les statistiques |
+| `GET` | `/health` | Vérifie l'état du serveur, du modèle chargé et de Stockfish |
+| `POST` | `/predict/pgn` | Analyse un texte PGN brut et retourne les classements Elo prédits avec leurs statistiques |
 | `POST` | `/predict/player` | Récupère les dernières parties d'un joueur (Lichess ou Chess.com) et lance la prédiction |
 
 ---
@@ -156,60 +152,58 @@ L'application propose plusieurs méthodes d'importation des parties : recherche 
 
 Les résultats sont organisés en quatre onglets :
 
-- **Classement prédit :** affiche l'Elo prédit, le nombre de parties, la précision moyenne et l'ACPL moyen pour chaque couple (joueur, cadence). Un tableau complémentaire détaille les résultats partie par partie.
-- **Profil du joueur :** affiche une carte de synthèse composée de 6 scores sur 99 (*Ouverture, Milieu de jeu, Finale, Solidité, Régularité, Gestion du temps*), la répartition des erreurs et l'ACPL par phase de jeu.
-- **Facteurs clés (SHAP) :** présente un graphique *waterfall* issu de *shap.TreeExplainer* détaillant l'impact positif ou négatif de chaque variable sur la prédiction finale du profil sélectionné.
-- **Analyse de partie :** propose un échiquier interactif couplé à Stockfish avec une barre d'évaluation en direct, une classification des coups (*Meilleur coup, Bon coup, Imprécision, Erreur, Gaffe*) et des raccourcis permettant de naviguer directement entre les erreurs du joueur.
+- **Classement prédit :** synthèse par profil (Elo estimé, nombre de parties, précision et ACPL moyens) complétée d'un tableau détaillant les résultats partie par partie.
+- **Profil du joueur :** carte d'évaluation composée de 6 scores sur 99 (*Ouverture, Milieu de jeu, Finale, Solidité, Régularité, Gestion du temps*), répartition des erreurs par coup et ACPL par phase de jeu.
+- **Facteurs clés (SHAP) :** graphique *waterfall* (`TreeExplainer`) quantifiant la contribution positive ou négative de chaque variable à l'Elo prédit.
+- **Analyse de partie :** échiquier interactif couplé à Stockfish avec une barre d'évaluation en direct, une classification des coups (*Meilleur coup, Bon coup, Imprécision, Erreur, Gaffe*) et des raccourcis pour naviguer entre les erreurs du joueur.
 
 ## 6. Structure du projet
 
 ```text
 chess-elo-prediction/
 ├── .streamlit/             # Configuration Streamlit
-├── assets/                 # Ressources (CSS, logo, PGN d'exemple)
+├── assets/                 # CSS, logo et PGN d'exemple
 ├── models/                 # Pipeline CatBoost entraîné (.joblib)
 ├── notebooks/              # Analyse exploratoire et graphiques
 ├── src/
-│   ├── api.py              # Serveur d'inférence FastAPI
-│   ├── config.py           # Constantes et chemins du projet
+│   ├── api.py              # API REST d'inférence (FastAPI)
+│   ├── config.py           # Constantes globales et chemins
 │   ├── data_loader.py      # Collecte Lichess et APIs joueurs
-│   ├── features.py         # Extraction et agrégation des variables
-│   ├── predict.py          # Inférence PGN et annotation Stockfish
-│   ├── train.py            # Benchmark CV, Optuna et suivi MLflow
-│   └── ui.py               # Composants UI, SHAP et échiquier JS
-├── app.py                  # Application web Streamlit
+│   ├── features.py         # Feature engineering et agrégation par profil
+│   ├── predict.py          # Annotation Stockfish et prédiction
+│   ├── train.py            # Benchmark, Optuna et MLflow
+│   └── ui.py               # Composants UI, SHAP & échiquier JS
+├── app.py                  # Point d'entrée Streamlit
 ├── docker-compose.yml      # Orchestration API + UI
-├── Dockerfile              # Image Docker (Python + Stockfish)
-└── packages.txt            # Dépendance système (Streamlit Cloud)
+├── Dockerfile              # Image Python + Stockfish
+├── packages.txt            # Dépendance système (Streamlit Cloud)
+└── requirements.txt        # Dépendances Python
 ```
 
 ## 7. Installation et utilisation
-
-Cloner le dépôt :
 
 ```bash
 git clone https://github.com/Alex-Nanthaphak/chess-elo-prediction.git
 cd chess-elo-prediction
 ```
 
-### Avec Docker (recommandé — API FastAPI + Interface Streamlit)
+### Avec Docker (recommandé – API FastAPI + Interface Streamlit)
 
-Prérequis : [Docker Desktop](https://www.docker.com/products/docker-desktop/) installé et démarré.
+**Prérequis :** [Docker Desktop](https://www.docker.com/products/docker-desktop/) actif.
 
 ```bash
 docker compose up --build
 ```
 
-Une fois les conteneurs démarrés, les services sont accessibles aux adresses suivantes :
 - **Interface Streamlit :** `http://localhost:8501`
 - **Documentation FastAPI (Swagger UI) :** `http://localhost:8000/docs`
 - **État de l'API (healthcheck) :** `http://localhost:8000/health`
 
-Pour arrêter les conteneurs : `docker compose down`.
+Arrêt des services : `docker compose down`.
 
 ### En local (mode Streamlit autonome)
 
-Prérequis : Python 3.11+ et [Stockfish](https://stockfishchess.org/download/) (nécessaire pour les parties sans évaluations `[%eval]`, configurable via `STOCKFISH_PATH` ou depuis la barre latérale de l'interface Streamlit).
+**Prérequis :** Python 3.11+ et [Stockfish](https://stockfishchess.org/download/) (nécessaire pour les parties sans évaluations `[%eval]`, configurable via `STOCKFISH_PATH` ou depuis la barre latérale de Streamlit).
 
 ```bash
 python -m venv .venv
@@ -224,7 +218,7 @@ streamlit run app.py
 # Benchmark des modèles, optimisation Optuna et suivi MLflow
 python -m src.train --n-trials 25
 
-# Interface MLflow (http://127.0.0.1:5000)
+# Interface de suivi MLflow (http://127.0.0.1:5000)
 mlflow ui --port 5000
 
 # Prédiction depuis un fichier PGN
