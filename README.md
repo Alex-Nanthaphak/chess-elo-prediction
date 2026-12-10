@@ -8,6 +8,8 @@ La solution combine un modèle **CatBoost** et l'analyse des coups par le moteur
 
 Les expérimentations sont suivies avec **MLflow**, et l'application, conteneurisée avec **Docker**, déploie ensuite le modèle à travers une API **FastAPI** et une interface interactive **Streamlit**.
 
+![](assets/streamlit.webp)
+
 ## 1. Données et collecte
 
 Les données d'entraînement proviennent des archives publiques de Lichess (mois d'octobre 2026) au format compressé `.pgn.zst`. Afin d'éviter le téléchargement et la décompression de fichiers volumineux, les archives sont traitées directement en streaming.
