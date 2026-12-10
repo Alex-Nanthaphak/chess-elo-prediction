@@ -39,6 +39,7 @@ SHAP_CONFIG = {
     "acpl_opening_std":       ("Variabilité ACPL en ouverture", "{:.1f}"),
     "acpl_middlegame_mean":   ("ACPL en milieu de jeu", "{:.1f}"),
     "acpl_endgame_mean":      ("ACPL en finale", "{:.1f}"),
+    "cpl_std_mean":           ("Régularité intra-partie (écart-type CPL)", "{:.1f}"),
     "avg_win_pct_loss_mean":  ("Perte moy. chances de gain / coup", "{:.1f} %"),
     "blunder_rate_mean":      ("Taux de gaffes", "{:.1%}"),
     "blunder_rate_std":       ("Variabilité taux de gaffes", "pts_pct"),

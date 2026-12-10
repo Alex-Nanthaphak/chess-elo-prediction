@@ -135,7 +135,7 @@ with st.sidebar:
     st.header("Lexique")
     st.caption(
         "**Précision** : score (0 à 100 %) évaluant la qualité globale des coups ([**formule Lichess**](https://lichess.org/page/accuracy)).  \n\n"
-        "**ACPL** : perte moyenne par rapport au coup optimal, mesurée en centipions (100 cp = valeur d'un pion ; plus bas = meilleur).  \n\n"
+        "**ACPL** : perte moyenne par rapport au coup optimal, mesurée en centipions (100 cp = un pion ; plus bas = meilleur).  \n\n"
         "**Zeitnot** : proportion de coups joués avec très peu de temps restant (< 10 s ou < 10 % du temps initial)."
     )
 
@@ -502,7 +502,7 @@ if has_results:
                 f"jusqu'à la prédiction finale en haut ($f(x) = {pred_elo}$)."
             )
 
-            col_shap, _ = st.columns([1.6, 0.4])
+            col_shap, _ = st.columns([2.2, 1])
             with col_shap:
                 st.image(shap_png, use_container_width=True)
 

@@ -53,8 +53,40 @@ def cp_to_win_pct(cp: float) -> float:
 
 
 def win_loss_to_accuracy(win_loss: float) -> float:
-    """Convertit une perte de chance de gain (win%) en score de précision [0, 100] (modèle Lichess)."""
-    return float(np.clip(103.1668 * math.exp(-0.04354 * win_loss) - 3.1669, 0.0, 100.0))
+    """Convertit une perte de chance de gain (win%) en score de précision [0, 100] (formule Lichess)."""
+    if win_loss <= 0.0:
+        return 100.0
+    raw = 103.1668100711649 * math.exp(-0.04354415386753951 * win_loss) - 3.166924740191411 + 1.0
+    return float(np.clip(raw, 0.0, 100.0))
+
+def compute_lichess_game_accuracy(
+    win_pcts_white: list[float],
+    move_accs_all: list[tuple[bool, float]],
+) -> dict[bool, float]:
+    """Calcule la précision globale Lichess (moyenne pondérée par volatilité + moyenne harmonique)."""
+    n_moves = len(move_accs_all)
+    if n_moves == 0 or len(win_pcts_white) < 2:
+        return {chess.WHITE: np.nan, chess.BLACK: np.nan}
+
+    window_size = min(int(np.clip(n_moves // 10, 2, 8)), len(win_pcts_white))
+    first_window = win_pcts_white[:window_size]
+    windows = [first_window] * (window_size - 2) + [
+        win_pcts_white[i : i + window_size]
+        for i in range(len(win_pcts_white) - window_size + 1)
+    ]
+    weights = [float(np.clip(np.std(w), 0.5, 12.0)) for w in windows]
+
+    result = {}
+    for color in (chess.WHITE, chess.BLACK):
+        c_accs = [acc for turn, acc in move_accs_all if turn == color]
+        c_weights = [w for (turn, _), w in zip(move_accs_all, weights) if turn == color]
+        if not c_accs:
+            result[color] = np.nan
+            continue
+        weighted_mean = float(np.average(c_accs, weights=c_weights))
+        harmonic_mean = float(len(c_accs) / sum(1.0 / max(1.0, a) for a in c_accs))
+        result[color] = (weighted_mean + harmonic_mean) / 2.0
+    return result
 
 
 def count_material(board: chess.Board, color: bool) -> int:
@@ -91,7 +123,11 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "did_castle": 0, "castle_ply": np.nan, "last_clk": float(base_t),
         }
 
+    # Initialisation avant la boucle (remplace la clé "accs" dans stats[c])
     prev_eval = 20.0
+    prev_win_w = cp_to_win_pct(prev_eval)
+    win_pcts_white = [prev_win_w]
+    move_accs_all: list[tuple[bool, float]] = []
     ply = 0
     eval_count = 0
 
@@ -110,14 +146,16 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
         if ev is not None:
             eval_count += 1
             curr_eval = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
+            curr_win_w = cp_to_win_pct(curr_eval)
             s["evals"].append(curr_eval)
+            win_pcts_white.append(curr_win_w)
 
             sign = 1.0 if turn == chess.WHITE else -1.0
             cpl = max(0.0, sign * (prev_eval - curr_eval))
-            win_loss = max(0.0, cp_to_win_pct(sign * prev_eval) - cp_to_win_pct(sign * curr_eval))
+            win_loss = max(0.0, sign * (prev_win_w - curr_win_w))
             s["cpls"].append(cpl)
             s["win"].append(win_loss)
-            s["accs"].append(win_loss_to_accuracy(win_loss))
+            move_accs_all.append((turn, win_loss_to_accuracy(win_loss)))
 
             if ply <= 20:
                 s["open"].append(cpl)
@@ -132,7 +170,9 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
                 s["mistakes"] += 1
             elif cpl >= 50:
                 s["inacc"] += 1
+
             prev_eval = curr_eval
+            prev_win_w = curr_win_w
 
         clk = node.clock()
         if clk is not None:
@@ -159,6 +199,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
         term = "Abandon"
 
     mat = {c: count_material(board, c) for c in (chess.WHITE, chess.BLACK)}
+    game_accs = compute_lichess_game_accuracy(win_pcts_white, move_accs_all)
 
     rows = []
     for c in (chess.WHITE, chess.BLACK):
@@ -186,7 +227,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "acpl_endgame": mean_nan(s["end"]),
             "cpl_std": float(np.std(s["cpls"])) if len(s["cpls"]) > 1 else np.nan,
             "avg_win_pct_loss": mean_nan(s["win"]),
-            "accuracy_pct": mean_nan(s["accs"]),
+            "accuracy_pct": game_accs[c],
             "blunder_rate": s["blunders"] / n_e,
             "mistake_rate": s["mistakes"] / n_e,
             "inaccuracy_rate": s["inacc"] / n_e,
