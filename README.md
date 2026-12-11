@@ -226,3 +226,10 @@ mlflow ui --port 5000
 # Prédiction depuis un fichier PGN
 python -m src.predict assets/demo.pgn --time-limit 0.05
 ```
+
+## 8. Limites et pistes d'amélioration
+
+- **Écart d'échelle entre plateformes :** le modèle est entraîné sur les classements Lichess (système Glicko-2), qui présentent un décalage systématique avec les classements Chess.com ou FIDE. Une étape de calibration par plateforme permettrait d'affiner les estimations hors Lichess.
+- **Volume de parties et données temporelles manquantes :** la précision diminue sur une partie isolée (comparée aux 15 parties agrégées à l'entraînement) ou lorsque la cadence et les pendules sont absentes (les parties sans cadence étant actuellement assimilées à du Classique).
+- **Profondeur d'analyse Stockfish :** pour conserver un temps de réponse fluide dans l'application (0.05 s/coup par défaut), l'évaluation locale peut légèrement différer des annotations serveur de Lichess utilisées à l'entraînement.
+- **Équilibrage et enrichissement :** augmenter le quota de parties en cadence Classique dans le jeu d'entraînement et explorer des représentations séquentielles des coups (plutôt que des statistiques agrégées) afin de mieux discriminer les niveaux au-delà de 2000 Elo.
