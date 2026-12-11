@@ -58,7 +58,7 @@ SHAP_CONFIG = {
     "avg_time_per_move_std":  ("Variabilité temps par coup", "{:.1f} s"),
     "std_time_per_move_mean": ("Variabilité temps intra-partie", "{:.1f} s"),
     "opening_time_avg_mean":  ("Temps moyen en ouverture", "{:.1f} s"),
-    "time_trouble_rate_mean": ("Coups joués en zeitnot", "{:.1%}"),
+    "time_trouble_rate_mean": ("Coups en manque de temps", "{:.1%}"),
     "final_clock_ratio_mean": ("Temps restant en fin de partie", "{:.1%}"),
     "eco_diversity":          ("Diversité des ouvertures", "{:.0%}"),
     "top_eco_code":           ("Ouverture favorite", "~{:.0f} Elo"),
@@ -243,9 +243,8 @@ def compute_solidity_score(row_sel: pd.Series) -> int | None:
     i = row_sel.get("inaccuracy_rate_mean")
     if pd.isna(b) or pd.isna(m) or pd.isna(i):
         return None
-    scale = 0.01 if max(b, m, i) > 1.0 else 1.0
-    weighted_err = (3.0 * b + 1.5 * m + 0.5 * i) * scale
-    return _exp_score(weighted_err, k=1.2)
+    weighted_err = 3.0 * float(b) + 1.5 * float(m) + 0.5 * float(i)
+    return _exp_score(weighted_err, k=2.0)
 
 
 def compute_time_management_score(row_sel: pd.Series) -> int | None:
@@ -254,6 +253,7 @@ def compute_time_management_score(row_sel: pd.Series) -> int | None:
     inc_t = row_sel.get("increment_mean")
     acpl = row_sel.get("acpl_mean")
     zt = row_sel.get("time_trouble_rate_mean")
+    final_clk = row_sel.get("final_clock_ratio_mean")
 
     if pd.isna(avg_t) or pd.isna(base_t):
         return None
@@ -263,13 +263,17 @@ def compute_time_management_score(row_sel: pd.Series) -> int | None:
     pace = float(avg_t) / budget_per_move
     zt = 0.0 if pd.isna(zt) else float(np.clip(zt, 0.0, 1.0))
     acpl_val = 50.0 if pd.isna(acpl) else max(float(acpl), 0.0)
+    final_clk_val = 0.2 if pd.isna(final_clk) else float(np.clip(final_clk, 0.0, 1.0))
 
-    slow_penalty = 1.4 * max(0.0, pace - 0.95) ** 2
+    # Lenteur pénalisée uniquement si la pendule finit réellement basse (< 40 % restant)
+    clock_pressure = max(0.0, 1.0 - 2.5 * final_clk_val)
+    slow_penalty = 1.4 * max(0.0, pace - 0.95) ** 2 * clock_pressure
+    # Précipitation pénalisée si elle s'accompagne d'erreurs
     rush_penalty = 2.0 * max(0.0, 0.65 - pace) * (acpl_val / 100.0)
-    quality_penalty = 0.003 * acpl_val
-    zt_penalty = 2.0 * zt
+    # Zeitnot pénalisé proportionnellement à la dégradation de la précision
+    zt_penalty = 2.0 * zt * (acpl_val / 100.0)
 
-    score = 99.0 * np.exp(-(slow_penalty + rush_penalty + quality_penalty + zt_penalty))
+    score = 99.0 * np.exp(-(slow_penalty + rush_penalty + zt_penalty))
     return int(np.clip(round(score), 1, 99))
 
 
@@ -321,12 +325,13 @@ def render_profile_card_99(row_sel: pd.Series) -> None:
             "Gestion du temps",
             compute_time_management_score(row_sel),
             "Sans pendules",
-            "Équilibre entre rythme de jeu, précision et coups joués en zeitnot.",
+            "Équilibre entre rythme de jeu, précision et coups en manque de temps.",
         ),
     ]
 
-    valid_scores = [s for _, s, _, _ in stats if s is not None]
-    overall = int(round(np.mean(valid_scores))) if valid_scores else 50
+    weights = [0.15, 0.30, 0.15, 0.15, 0.10, 0.15]
+    valid = [(s, w) for (_, s, _, _), w in zip(stats, weights) if s is not None]
+    overall = int(round(sum(s * w for s, w in valid) / sum(w for _, w in valid))) if valid else 50
 
     rows_html = []
     for label, score, empty_txt, tip in stats:

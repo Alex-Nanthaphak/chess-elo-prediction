@@ -136,7 +136,6 @@ with st.sidebar:
     st.caption(
         "**Précision** : score (0 à 100 %) évaluant la qualité globale des coups ([**formule Lichess**](https://lichess.org/page/accuracy)).  \n\n"
         "**ACPL** : perte moyenne par rapport au coup optimal, mesurée en centipions (100 cp = un pion ; plus bas = meilleur).  \n\n"
-        "**Zeitnot** : proportion de coups joués avec très peu de temps restant (< 10 s ou < 10 % du temps initial)."
     )
 
     st.divider()

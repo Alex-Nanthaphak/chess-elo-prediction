@@ -41,7 +41,7 @@ Les variables construites sont réparties en quatre familles :
 - **Qualité de jeu :** précision ([formule Lichess](https://lichess.org/page/accuracy)), ACPL (perte moyenne par rapport au coup optimal, mesurée en centipions, 100 cp = 1 pion) global et par phase de jeu (ouverture, milieu de jeu et finale) ainsi que les taux d'imprécisions (50–99 cp), d'erreurs (100–199 cp) et de gaffes (≥ 200 cp).
 - **Structure et dynamique du jeu :** score moyen, longueur des parties, écart matériel final, fréquence et moment du roque, répartition des issues (*abandon, échec et mat, nulle et temps écoulé*).
 - **Ouvertures :** code ECO de l'ouverture principale et diversité des ouvertures jouées.
-- **Gestion du temps :** cadence, temps initial, incrément, moyenne et variabilité du temps par coup, temps consacré à l'ouverture, temps restant en fin de partie et fréquence des situations de zeitnot (< 10 s ou < 10 % du temps initial).
+- **Gestion du temps :** cadence, temps initial, incrément, moyenne et variabilité du temps par coup, temps consacré à l'ouverture, temps restant en fin de partie et fréquence des coups en manque de temps (< 10 s ou < 10 % du temps initial).
 
 Lichess appariant des joueurs de niveau proche, l'Elo de l'adversaire est exclu des variables explicatives.
 
