@@ -2,7 +2,8 @@
 base = "dark"
 primaryColor = "#81B64C"
 
-[client]
+[server]
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

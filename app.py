@@ -1,5 +1,9 @@
 import os
 from pathlib import Path
+import mimetypes
+
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("text/javascript", ".js")
 
 import joblib
 import pandas as pd

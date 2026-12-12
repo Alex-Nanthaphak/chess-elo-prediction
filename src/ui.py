@@ -39,8 +39,9 @@ SHAP_CONFIG = {
     "acpl_opening_std":       ("Variabilité ACPL en ouverture", "{:.1f}"),
     "acpl_middlegame_mean":   ("ACPL en milieu de jeu", "{:.1f}"),
     "acpl_endgame_mean":      ("ACPL en finale", "{:.1f}"),
-    "cpl_std_mean":           ("Régularité intra-partie (écart-type CPL)", "{:.1f}"),
-    "avg_win_pct_loss_mean":  ("Perte moy. chances de gain / coup", "{:.1f} %"),
+    "cpl_std_mean":           ("Écart-type CPL / partie", "{:.1f}"),
+    "avg_win_pct_loss_mean":  ("Perte chances de gain", "{:.1f} %"),
+    "blunder_punish_rate_mean": ("Punition des gaffes adverses", "{:.1%}"),
     "blunder_rate_mean":      ("Taux de gaffes", "{:.1%}"),
     "blunder_rate_std":       ("Variabilité taux de gaffes", "pts_pct"),
     "mistake_rate_mean":      ("Taux d'erreurs", "{:.1%}"),
@@ -51,7 +52,7 @@ SHAP_CONFIG = {
     "did_castle_mean":        ("Taux de roque", "{:.0%}"),
     "castle_ply_mean":        ("Coup moyen du roque", "moves"),
     "total_plies_mean":       ("Coups moyens / partie", "moves"),
-    "total_plies_std":        ("Variabilité coups moyens / partie", "moves"),
+    "total_plies_std":        ("Variabilité nombres de coups", "moves"),
     "base_time_mean":         ("Temps initial", "{:.0f} s"),
     "increment_mean":         ("Incrément par coup", "{:.0f} s"),
     "avg_time_per_move_mean": ("Temps moyen par coup", "{:.1f} s"),
@@ -59,7 +60,7 @@ SHAP_CONFIG = {
     "std_time_per_move_mean": ("Variabilité temps intra-partie", "{:.1f} s"),
     "opening_time_avg_mean":  ("Temps moyen en ouverture", "{:.1f} s"),
     "time_trouble_rate_mean": ("Coups en manque de temps", "{:.1%}"),
-    "final_clock_ratio_mean": ("Temps restant en fin de partie", "{:.1%}"),
+    "final_clock_ratio_mean": ("Temps restant final", "{:.1%}"),
     "eco_diversity":          ("Diversité des ouvertures", "{:.0%}"),
     "top_eco_code":           ("Ouverture favorite", "~{:.0f} Elo"),
     "term_rate_Abandon":      ("Fins par abandon", "{:.1%}"),
@@ -795,6 +796,1688 @@ def prepare_interactive_moves(
     return moves
 
 
+_VIEWER_HTML_TEMPLATE = r"""
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }
+  body { margin: 0; padding: 4px 0; background: transparent; color: #FAFAFA; overflow-x: hidden; }
+  .layout { display: flex; gap: 26px; align-items: flex-start; }
+  .board-zone { display: flex; gap: 10px; align-items: stretch; flex-shrink: 0; }
+  .eval-bar {
+    width: 34px; height: __BOARD_SIZE__px; border-radius: 6px; overflow: hidden;
+    display: flex; flex-direction: column; position: relative;
+    border: 1px solid rgba(255,255,255,0.16); flex-shrink: 0;
+  }
+  .eval-black { background: #2B2F3A; transition: height 220ms ease; }
+  .eval-white { background: #ECECEC; transition: height 220ms ease; }
+  .eval-score {
+    position: absolute; left: 0; right: 0; text-align: center;
+    font-size: 10px; font-weight: 700; pointer-events: none;
+  }
+  .board {
+    position: relative; width: __BOARD_SIZE__px; height: __BOARD_SIZE__px;
+    border-radius: 8px; overflow: hidden; user-select: none; touch-action: none;
+    box-shadow: 0 4px 18px rgba(0,0,0,0.35); cursor: pointer;
+  }
+  .squares {
+    display: grid; grid-template-columns: repeat(8, 1fr);
+    grid-template-rows: repeat(8, 1fr); width: 100%; height: 100%;
+  }
+  .sq { position: relative; width: 100%; height: 100%; }
+  .sq.light { background: #F0D9B5; }
+  .sq.dark { background: #B58863; }
+  .sq.last::after {
+    content: ""; position: absolute; inset: 0; background: rgba(205, 210, 106, 0.50);
+  }
+  .sq.selected::after {
+    content: ""; position: absolute; inset: 0; background: rgba(77, 140, 196, 0.45);
+  }
+  .sq.legal-empty::before {
+    content: ""; position: absolute; top: 50%; left: 50%;
+    width: 28%; height: 28%; border-radius: 50%;
+    background: rgba(20, 24, 31, 0.28); transform: translate(-50%, -50%);
+    z-index: 5; pointer-events: none;
+  }
+  .sq.legal-cap::before {
+    content: ""; position: absolute; inset: 5%;
+    border-radius: 50%; border: 5px solid rgba(20, 24, 31, 0.28);
+    z-index: 5; pointer-events: none;
+  }
+  .coord { position: absolute; font-size: 10px; font-weight: 700; z-index: 2; pointer-events: none; }
+  .coord-rank { top: 2px; left: 3px; }
+  .coord-file { bottom: 1px; right: 3px; }
+  .pieces, .arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .piece { position: absolute; width: 12.5%; height: 12.5%; z-index: 3; will-change: transform; }
+  .piece.dragging-src { opacity: 0.22; }
+  .drag-ghost {
+    position: fixed; z-index: 1000; pointer-events: none;
+    transform: translate(-50%, -50%) scale(1.08);
+    filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
+  }
+  .arrows { z-index: 4; }
+
+  .promo-backdrop {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45);
+    z-index: 20; display: none;
+  }
+  .promo-menu {
+    position: absolute; width: 12.5%; background: #262626;
+    border: 1px solid rgba(255, 255, 255, 0.24); border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55); overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .promo-opt {
+    width: 100%; aspect-ratio: 1 / 1; padding: 4px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; background: transparent; border: none;
+  }
+  .promo-opt:hover { background: rgba(77, 140, 196, 0.30); }
+  .promo-opt img { width: 100%; height: 100%; pointer-events: none; }
+
+  .ctrl { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 11px; margin-top: 48px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+
+  button {
+    position: relative;
+    background: #2C2C2C;
+    color: #E8E8E8;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover:not(:disabled) {
+    background: #3A3A3A;
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  button:disabled {
+    background: #202020;
+    color: #6B6B6B;
+    border-color: rgba(255, 255, 255, 0.06);
+    cursor: not-allowed;
+  }
+  button[data-tip]::after {
+    content: attr(data-tip); position: absolute; bottom: calc(100% + 7px); left: 50%;
+    transform: translateX(-50%); background: #181818; color: #F3F4F6;
+    border: 1px solid rgba(255,255,255,0.18); border-radius: 6px; padding: 4px 9px;
+    font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none;
+    opacity: 0; z-index: 999; transition: opacity 0ms;
+  }
+  button[data-tip]:hover:not(:disabled)::after {
+    opacity: 1; transition: opacity 80ms ease 50ms;
+  }
+
+  #btnInacc[data-tip]::after { left: 0; transform: none; }
+  #btnBlunder[data-tip]::after { left: auto; right: 0; transform: none; }
+
+  .btn-nav {
+    width: 100px;
+    padding: 8px 6px;
+    font-size: 15px;
+    line-height: 1.1;
+  }
+  .btn-jump {
+    flex: 1;
+    min-height: 40px;
+    font-size: 13.5px;
+    padding: 10px 10px;
+  }
+  #btnInacc:not(:disabled) {
+    color: #F2CC3D;
+    background: rgba(230, 184, 0, 0.12);
+    border-color: rgba(230, 184, 0, 0.42);
+  }
+  #btnInacc:hover:not(:disabled) {
+    background: rgba(230, 184, 0, 0.22);
+    border-color: rgba(230, 184, 0, 0.72);
+  }
+  #btnMistake:not(:disabled) {
+    color: #F2994A;
+    background: rgba(230, 126, 34, 0.12);
+    border-color: rgba(230, 126, 34, 0.42);
+  }
+  #btnMistake:hover:not(:disabled) {
+    background: rgba(230, 126, 34, 0.22);
+    border-color: rgba(230, 126, 34, 0.72);
+  }
+  #btnBlunder:not(:disabled) {
+    color: #EB6355;
+    background: rgba(192, 57, 43, 0.14);
+    border-color: rgba(192, 57, 43, 0.46);
+  }
+  #btnBlunder:hover:not(:disabled) {
+    background: rgba(192, 57, 43, 0.24);
+    border-color: rgba(192, 57, 43, 0.75);
+  }
+
+  .flip-wrap {
+    margin-left: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .flip-wrap input { accent-color: #2E6F9E; width: 16px; height: 16px; cursor: pointer; }
+
+  .slider-head { display: flex; justify-content: space-between; font-size: 13px; color: #D1D5DB; margin-bottom: 4px; }
+  input[type="range"] { width: 100%; accent-color: #2E6F9E; cursor: pointer; margin: 0; }
+  
+  .move-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 22px 0 4px 0;
+    padding-top: 22px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    min-height: 52px;
+  }
+  .move-title {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.3;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .branch-tag {
+    font-size: 14px;
+    font-weight: 600;
+    color: #D1D5DB;
+    white-space: nowrap;
+  }
+  .branch-back-btn {
+    display: none;
+    flex-shrink: 0;
+    gap: 6px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border-radius: 6px;
+    background: #2C2C2C;
+    color: #E8E8E8;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+  }
+  .branch-back-btn.visible {
+    display: inline-flex;
+    align-items: center;
+  }
+  .branch-back-btn:hover {
+    background: #3A3A3A;
+    border-color: rgba(255, 255, 255, 0.30);
+  }
+
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .metric-box {
+    background: #222222;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    padding: 10px 14px;
+  }
+  .metric-lbl {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #D0D0D0;
+    margin-bottom: 3px;
+  }
+  .metric-val { font-size: 25px; font-weight: 700; color: #FAFAFA; line-height: 1.2; }
+
+  .banner {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 44px; padding: 8px 14px; border-radius: 8px;
+    border: 1px solid transparent; font-size: 15px; font-weight: 600;
+  }
+  .eval-line { font-size: 13px; color: #9CA3AF; line-height: 1.45; }
+  .eval-line strong { color: #E5E7EB; }
+
+  .board-col { display: flex; flex-direction: column; gap: 6px; }
+  .eval-bar { margin-top: 48px; }
+  .player-bar {
+    height: 42px; display: flex; align-items: center; gap: 8px;
+    width: __BOARD_SIZE__px; overflow: hidden;
+  }
+  .p-avatar {
+    width: 38px; height: 38px; border-radius: 5px; object-fit: cover;
+    background: #2C2C2C; border: 1px solid rgba(255,255,255,0.14);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 700; color: #D1D5DB; flex-shrink: 0;
+  }
+  .p-info { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.15; }
+  .p-head { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+  .p-name { font-size: 13.5px; font-weight: 700; color: #FAFAFA; overflow: hidden; text-overflow: ellipsis; }
+  .p-elo { font-size: 12px; color: #9CA3AF; }
+  .p-cap { display: flex; align-items: center; height: 20px; margin-top: 2px; }
+  .p-cap img { width: 19px; height: 19px; margin-right: -5px; }
+  .p-cap img.cap-sep { margin-left: 7px; }
+  .p-cap img.cap-black {
+    filter: drop-shadow(0 0 0.9px rgba(255, 255, 255, 0.92))
+            drop-shadow(0 0 1.4px rgba(255, 255, 255, 0.45));
+  }
+  .p-adv { font-size: 12px; font-weight: 700; color: #D1D5DB; margin-left: 10px; }
+  .p-clock {
+    margin-left: auto; flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 6px;
+    min-width: 78px; justify-content: flex-end;
+    padding: 5px 10px; border-radius: 6px;
+    font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+    border: 1px solid transparent;
+  }
+  .p-clock.side-white { background: #8E8E8E; color: #262626; }
+  .p-clock.side-white.active { background: #FFFFFF; color: #1A1D24; }
+  .p-clock.side-black {
+    background: #2B2B2B; color: #8B8B8B;
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+  .p-clock.side-black.active {
+    background: #121212; color: #FFFFFF;
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .p-clock.low {
+    background: #5C2323; color: #D9A3A3;
+    border-color: rgba(231, 76, 60, 0.35);
+  }
+  .p-clock.low.active {
+    background: #C0392B; color: #FFFFFF;
+    border-color: transparent;
+  }
+  .outcome-pill {
+    padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
+    color: #E5E7EB; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.14);
+  }
+
+  @media (max-width: 760px) {
+    .layout { flex-direction: column; gap: 16px; }
+    .board-zone { width: 100%; justify-content: center; }
+    .board { width: min(__BOARD_SIZE__px, calc(100vw - 54px)); height: min(__BOARD_SIZE__px, calc(100vw - 54px)); }
+    .eval-bar { height: min(__BOARD_SIZE__px, calc(100vw - 54px)); }
+    .player-bar { width: min(__BOARD_SIZE__px, calc(100vw - 54px)); }
+    .ctrl { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="layout" tabindex="0" id="root">
+  <div class="board-zone">
+    <div class="eval-bar" id="evalBar">
+      <div id="barTop"></div>
+      <div id="barBot"></div>
+      <span class="eval-score" id="evalScore"></span>
+    </div>
+    <div class="board-col">
+      <div class="player-bar" id="playerTop"></div>
+      <div class="board" id="board">
+        <div class="squares" id="squares"></div>
+        <div class="pieces" id="pieces"></div>
+        <svg class="arrows" id="arrows" viewBox="0 0 800 800"></svg>
+        <div class="promo-backdrop" id="promoBackdrop">
+          <div class="promo-menu" id="promoMenu"></div>
+        </div>
+      </div>
+      <div class="player-bar" id="playerBot"></div>
+    </div>
+  </div>
+
+  <div class="ctrl" id="ctrlPanel">
+    <div>
+      <div class="slider-head">
+        <span>Navigation dans la partie</span>
+        <strong id="sliderLbl"></strong>
+      </div>
+      <input type="range" id="plySlider" min="0" max="0" value="0" />
+    </div>
+
+    <div class="row">
+      <button class="btn-nav" id="btnFirst" data-tip="Position de départ">⏮</button>
+      <button class="btn-nav" id="btnPrev" data-tip="Coup précédent">◀</button>
+      <button class="btn-nav" id="btnNext" data-tip="Coup suivant">▶</button>
+      <button class="btn-nav" id="btnLast" data-tip="Dernier coup">⏭</button>
+      <label class="flip-wrap">
+        <input type="checkbox" id="chkFlip" __CHECKED_ATTR__ />
+        <span>Retourner l'échiquier</span>
+      </label>
+    </div>
+
+    <div class="row">
+      <button class="btn-jump" id="btnInacc"></button>
+      <button class="btn-jump" id="btnMistake"></button>
+      <button class="btn-jump" id="btnBlunder"></button>
+    </div>
+
+    <div class="move-head">
+      <div class="move-title" id="moveTitle"></div>
+      <button class="branch-back-btn" id="btnExitBranch">
+        <span>↩</span><span>Retour à la partie</span>
+      </button>
+    </div>
+
+    <div class="metrics">
+      <div class="metric-box">
+        <div class="metric-lbl" id="lblPlayed"></div>
+        <div class="metric-val" id="valPlayed"></div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-lbl">Meilleur coup (flèche verte)</div>
+        <div class="metric-val" id="valBest"></div>
+      </div>
+    </div>
+
+    <div class="banner" id="banner">
+      <span id="bannerLabel"></span>
+      <span id="bannerDetail"></span>
+    </div>
+
+    <div class="eval-line" id="evalLine"></div>
+    <div class="outcome-pill" id="outcomePill" style="display:none;"></div>
+  </div>
+</div>
+
+<script type="module">
+  const PIECES = __PIECES_JSON__;
+  const RAW_MOVES = __MOVES_JSON__;
+  const PLAYERS = __PLAYERS_JSON__;
+
+  // Chargement de chess.js pour la validation des coups légaux
+  let ChessCtor = null;
+  for (const url of [
+    "https://cdn.jsdelivr.net/npm/chess.js@1.0.0-beta.8/+esm",
+    "https://esm.sh/chess.js@1.0.0-beta.8",
+  ]) {
+    try {
+      const mod = await import(url);
+      if (mod && mod.Chess) { ChessCtor = mod.Chess; break; }
+    } catch (_) {}
+  }
+
+  function cpToWinPct(cp) {
+    return 50.0 + 50.0 * (2.0 / (1.0 + Math.exp(-0.00368208 * cp)) - 1.0);
+  }
+
+  const firstMove = RAW_MOVES[0];
+  const hasClocks = Boolean(firstMove && firstMove.white_clk !== null && firstMove.white_clk !== undefined);
+  const startState = firstMove ? {
+    is_start: true,
+    fen_after: firstMove.fen_before,
+    uci: null,
+    best_uci: null,
+    best_san: "—",
+    is_best: false,
+    side_lbl: null,
+    first_side: firstMove.side_lbl === "Blancs" ? "white" : "black",
+    label: "Position de départ",
+    detail: "",
+    color: "#9CA3AF",
+    arrow_name: "",
+    slider_lbl: "Position de départ",
+    eval_after: firstMove.eval_before,
+    white_pct: Math.max(5.0, Math.min(95.0, cpToWinPct(firstMove.eval_before))),
+    mate_after: null,
+    checkmate_side: null,
+    white_clk: hasClocks ? firstMove.base_time : null,
+    black_clk: hasClocks ? firstMove.base_time : null,
+    base_time: firstMove.base_time,
+    cpl: 0,
+    outcome: null,
+    eval_before_txt: firstMove.eval_before_txt,
+    eval_before_desc: firstMove.eval_before_desc,
+  } : null;
+
+  const MOVES = startState ? [startState, ...RAW_MOVES] : [];
+  const FILES = "abcdefgh";
+  const START_COUNTS = { P: 8, N: 2, B: 2, R: 2, Q: 1, p: 8, n: 2, b: 2, r: 2, q: 1 };
+  const MAT_VALS = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+
+  let curIdx = 0;
+  let flipped = __FLIPPED_JS__;
+
+  // Variante active (null en mode partie originale)
+  let branch = null; // { anchorIdx, moves: [...] }
+  let branchIdx = -1;
+
+  // Interaction souris / tactile
+  let selectedSq = null;
+  let legalTargets = [];
+  let dragState = null;
+  let pendingPromo = null;
+
+  const whitePlayer = (MOVES.find(m => m.side_lbl === "Blancs") || {}).player || "Blancs";
+  const blackPlayer = (MOVES.find(m => m.side_lbl === "Noirs") || {}).player || "Noirs";
+  const slider = document.getElementById("plySlider");
+  const boardEl = document.getElementById("board");
+  slider.max = Math.max(0, MOVES.length - 1);
+
+  // ---------------- Stockfish Web Worker (analyse en direct des variantes) ----------------
+  let sfWorker = null;
+  let sfReady = false;
+  let sfFailed = false;
+  let sfSearching = false;
+  let sfStopping = false;
+  let sfJobId = 0;
+  let sfCurrent = null;
+  let sfPending = null;
+  const evalCache = new Map();
+
+  function describeEval(cp) {
+    if (Math.abs(cp) < 30) return "égalité";
+    const side = cp > 0 ? "Blancs" : "Noirs";
+    const val = Math.abs(cp);
+    if (val < 100) return `léger avantage ${side}`;
+    if (val < 250) return `avantage ${side}`;
+    if (val < 600) return `net avantage ${side}`;
+    return `avantage décisif ${side}`;
+  }
+
+  function formatEvalAndDesc(cp, mateIn, checkmateSide) {
+    if (checkmateSide) {
+      return [checkmateSide === "Blancs" ? "1-0" : "0-1", `échec et mat (${checkmateSide})`];
+    }
+    if (mateIn !== null && mateIn !== undefined && mateIn !== 0) {
+      const side = mateIn > 0 ? "Blancs" : "Noirs";
+      const sign = mateIn > 0 ? "" : "-";
+      return [`${sign}M${Math.abs(mateIn)}`, `mat en ${Math.abs(mateIn)} pour les ${side}`];
+    }
+    const val = cp / 100;
+    const sign = val >= 0 ? "+" : "";
+    return [`${sign}${val.toFixed(2)}`, describeEval(cp)];
+  }
+
+  function classifyMove(cpl, isBest) {
+    if (cpl >= 200) return ["Gaffe", `-${Math.round(cpl)} cp`, "#C0392B", "flèche rouge"];
+    if (cpl >= 100) return ["Erreur", `-${Math.round(cpl)} cp`, "#E67E22", "flèche orange"];
+    if (cpl >= 50) return ["Imprécision", `-${Math.round(cpl)} cp`, "#E6B800", "flèche jaune"];
+    if (isBest || cpl === 0) return ["Meilleur coup joué", "", "#81B64C", "flèche verte"];
+    return ["Bon coup", "", "#4D8CC4", "flèche bleue"];
+  }
+
+  function uciToSan(fen, uci) {
+    if (!ChessCtor || !uci || uci.length < 4) return null;
+    try {
+      const g = new ChessCtor(fen);
+      const mv = g.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      return mv ? mv.san : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function recomputeBranchClassification(node) {
+    if (!node.is_branch) return;
+    if (node.depth === 0 && !node.outcome) {
+      node.color = "#4D8CC4";
+      node.arrow_name = "en cours…";
+      node.best_uci = node.orig_best_uci;
+      node.best_san = node.orig_best_san || "…";
+      node.is_best = Boolean(node.orig_best_uci && node.orig_best_uci === node.uci);
+      return;
+    }
+
+    const sign = node.side_lbl === "Blancs" ? 1.0 : -1.0;
+    const cpl = node.checkmate_side ? 0.0 : Math.max(0.0, sign * (node.eval_before - node.eval_after));
+    const adjustedCpl = (node.played_mainline_best && cpl < 120) ? 0.0 : cpl;
+
+    let effBestUci = node.orig_best_uci;
+    let effBestSan = node.orig_best_san;
+    if (adjustedCpl >= 50 && effBestUci === node.uci) {
+      effBestUci = (node.sf_best_uci && node.sf_best_uci !== node.uci) ? node.sf_best_uci : null;
+      effBestSan = effBestUci ? node.sf_best_san : null;
+    }
+
+    let isBest = (adjustedCpl < 50) && (effBestUci === node.uci);
+    const [label, detail, color, arrowName] = classifyMove(adjustedCpl, isBest);
+    if (label === "Meilleur coup joué") {
+      isBest = true;
+      effBestUci = node.uci;
+      effBestSan = node.san;
+    }
+
+    node.cpl = adjustedCpl;
+    node.is_best = isBest;
+    node.best_uci = effBestUci;
+    node.best_san = effBestSan || "—";
+    node.label = label;
+    node.detail = detail;
+    node.color = color;
+    node.arrow_name = arrowName;
+
+    const [ebTxt, ebDesc] = formatEvalAndDesc(node.eval_before, node.mate_before, null);
+    const [eaTxt, eaDesc] = formatEvalAndDesc(node.eval_after, node.mate_after, node.checkmate_side);
+    node.eval_before_txt = ebTxt;
+    node.eval_before_desc = ebDesc;
+    node.eval_after_txt = eaTxt;
+    node.eval_after_desc = eaDesc;
+  }
+
+  function startPendingSearch() {
+    if (!sfWorker || !sfReady || sfSearching || !sfPending) return;
+    sfCurrent = sfPending;
+    sfPending = null;
+    sfSearching = true;
+    sfStopping = false;
+    sfWorker.postMessage(`position fen ${sfCurrent.fen}`);
+    sfWorker.postMessage(`go depth ${sfCurrent.targetDepth}`);
+  }
+
+  function initStockfishWorker() {
+    if (sfWorker || sfFailed) return;
+
+    const candidates = [];
+    try {
+      const parentHref = window.parent.location.href;
+      if (parentHref && parentHref.startsWith("http")) {
+        const relUrl = new URL("app/static/stockfish-19-lite-single.js", parentHref).href;
+        candidates.push({ mode: "direct", url: relUrl, timeoutMs: 6000 });
+        const rootUrl = `${window.parent.location.origin}/app/static/stockfish-19-lite-single.js`;
+        if (rootUrl !== relUrl) {
+          candidates.push({ mode: "direct", url: rootUrl, timeoutMs: 6000 });
+        }
+      }
+    } catch (_) {}
+
+    // Repli Stockfish 19 Lite via CDN (indépendant du static serving Streamlit Cloud)
+    candidates.push(
+      {
+        mode: "blob_wasm",
+        url: "https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.js",
+        wasmUrl: "https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.wasm",
+        timeoutMs: 8000,
+      },
+      // Dernier recours : stockfish.js v10
+      { mode: "blob", url: "https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js", timeoutMs: 4500 },
+      { mode: "blob", url: "https://cdn.jsdelivr.net/npm/stockfish.js@10.0.2/stockfish.js", timeoutMs: 4500 },
+    );
+
+    let idx = 0;
+
+    function tryNext() {
+      if (idx >= candidates.length) {
+        sfFailed = true;
+        return;
+      }
+      const cand = candidates[idx++];
+      try {
+        let worker;
+        if (cand.mode === "direct") {
+          worker = new Worker(cand.url);
+        } else if (cand.mode === "blob_wasm") {
+          const code = `importScripts("${cand.url}");`;
+          const blob = new Blob([code], { type: "application/javascript" });
+          worker = new Worker(`${URL.createObjectURL(blob)}#${encodeURIComponent(cand.wasmUrl)}`);
+        } else {
+          const code = `importScripts("${cand.url}");`;
+          const blob = new Blob([code], { type: "application/javascript" });
+          worker = new Worker(URL.createObjectURL(blob));
+        }
+
+        let gotUci = false;
+        const timer = setTimeout(() => {
+          if (!gotUci) {
+            worker.terminate();
+            if (sfWorker === worker) sfWorker = null;
+            tryNext();
+          }
+        }, cand.timeoutMs);
+
+        worker.onerror = () => {
+          clearTimeout(timer);
+          if (sfWorker === worker) {
+            sfWorker = null;
+            sfReady = false;
+            sfSearching = false;
+            sfStopping = false;
+          }
+          worker.terminate();
+          if (!gotUci) tryNext();
+        };
+
+        worker.onmessage = (e) => {
+          const line = String(e.data || "").trim();
+          if (line === "uciok") {
+            gotUci = true;
+            clearTimeout(timer);
+            worker.postMessage("isready");
+            return;
+          }
+          if (line === "readyok") {
+            sfReady = true;
+            startPendingSearch();
+            return;
+          }
+          if (line.startsWith("bestmove")) {
+            const finished = sfCurrent;
+            sfCurrent = null;
+            sfSearching = false;
+            sfStopping = false;
+            if (finished && finished.id === sfJobId) {
+              if (finished.lastResult && finished.lastResult.depth >= finished.targetDepth) {
+                evalCache.set(finished.fen, finished.lastResult);
+              }
+              if (finished.onDone) finished.onDone(finished.lastResult);
+            }
+            if (sfPending) startPendingSearch();
+            return;
+          }
+          if (
+            line.startsWith("info ") &&
+            line.includes(" score ") &&
+            sfCurrent &&
+            sfCurrent.id === sfJobId &&
+            !sfPending
+          ) {
+            if (line.includes("upperbound") || line.includes("lowerbound")) return;
+            const dMatch = line.match(/\bdepth (\d+)/);
+            const sMatch = line.match(/\bscore (cp|mate) (-?\d+)/);
+            const pvMatch = line.match(/\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
+            if (!sMatch) return;
+
+            const depth = dMatch ? parseInt(dMatch[1], 10) : 1;
+            const kind = sMatch[1];
+            const rawVal = parseInt(sMatch[2], 10);
+            const mult = sfCurrent.turn === "w" ? 1 : -1;
+
+            let whiteCp = 0;
+            let whiteMate = null;
+            let whitePct = 50.0;
+
+            if (kind === "mate") {
+              whiteMate = rawVal * mult;
+              whiteCp = whiteMate > 0 ? 1000 : -1000;
+              whitePct = whiteMate > 0 ? 100.0 : 0.0;
+            } else {
+              whiteCp = Math.max(-1000, Math.min(1000, rawVal * mult));
+              whitePct = Math.max(5.0, Math.min(95.0, cpToWinPct(whiteCp)));
+            }
+
+            const bestUci = pvMatch ? pvMatch[1] : null;
+            const res = {
+              depth,
+              whiteCp,
+              whiteMate,
+              whitePct,
+              bestUci,
+              bestSan: bestUci ? uciToSan(sfCurrent.fen, bestUci) : null,
+            };
+            sfCurrent.lastResult = res;
+            if (sfCurrent.onUpdate) sfCurrent.onUpdate(res);
+          }
+        };
+
+        sfWorker = worker;
+        worker.postMessage("uci");
+      } catch (_) {
+        tryNext();
+      }
+    }
+
+    tryNext();
+  }
+
+  function runSearch(jobId, fen, targetDepth, onUpdate, onDone) {
+    if (evalCache.has(fen)) {
+      const cached = evalCache.get(fen);
+      if (onUpdate) onUpdate(cached);
+      if (onDone) onDone(cached);
+      return;
+    }
+    initStockfishWorker();
+    sfPending = {
+      id: jobId,
+      fen,
+      targetDepth,
+      turn: fen.split(" ")[1] || "w",
+      onUpdate,
+      onDone,
+      lastResult: null,
+    };
+    if (sfWorker && sfReady) {
+      if (sfSearching) {
+        if (!sfStopping) {
+          sfStopping = true;
+          sfWorker.postMessage("stop");
+        }
+      } else {
+        startPendingSearch();
+      }
+    }
+  }
+
+  function cancelLiveEval() {
+    sfJobId += 1;
+    sfPending = null;
+    if (sfWorker && sfSearching && !sfStopping) {
+      sfStopping = true;
+      sfWorker.postMessage("stop");
+    }
+  }
+
+  if (ChessCtor) initStockfishWorker();
+
+  // ---------------- Utilitaires échiquier ----------------
+  function getActiveState() {
+    if (branch && branchIdx >= 0 && branchIdx < branch.moves.length) {
+      return branch.moves[branchIdx];
+    }
+    return MOVES[curIdx];
+  }
+
+  function parseSq(sq) {
+    return { file: sq.charCodeAt(0) - 97, rank: parseInt(sq[1], 10) - 1 };
+  }
+
+  function sqName(file, rank) {
+    return FILES[file] + String(rank + 1);
+  }
+
+  function toScreen(file, rank) {
+    return flipped ? { col: 7 - file, row: rank } : { col: file, row: 7 - rank };
+  }
+
+  function screenToBoard(col, row) {
+    return flipped ? { file: 7 - col, rank: row } : { file: col, rank: 7 - row };
+  }
+
+  function pointerToSquare(clientX, clientY) {
+    const rect = boardEl.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
+    const col = Math.min(7, Math.max(0, Math.floor((x / rect.width) * 8)));
+    const row = Math.min(7, Math.max(0, Math.floor((y / rect.height) * 8)));
+    const { file, rank } = screenToBoard(col, row);
+    return sqName(file, rank);
+  }
+
+  function parseFen(fen) {
+    const out = [];
+    const rows = fen.split(" ")[0].split("/");
+    for (let r = 0; r < 8; r++) {
+      let f = 0;
+      for (const ch of rows[r]) {
+        if (ch >= "1" && ch <= "8") f += parseInt(ch, 10);
+        else { out.push({ sym: ch, file: f, rank: 7 - r }); f++; }
+      }
+    }
+    return out;
+  }
+
+  function drawArrow(svg, uci, color) {
+    if (!uci || uci.length < 4) return;
+    const a = parseSq(uci.slice(0, 2));
+    const b = parseSq(uci.slice(2, 4));
+    const s1 = toScreen(a.file, a.rank);
+    const s2 = toScreen(b.file, b.rank);
+    const x1 = s1.col * 100 + 50, y1 = s1.row * 100 + 50;
+    const x2 = s2.col * 100 + 50, y2 = s2.row * 100 + 50;
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+    if (len < 1) return;
+    const ux = dx / len, uy = dy / len, px = -uy, py = ux;
+
+    const ns = "http://www.w3.org/2000/svg";
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", x1 + ux * 16);
+    line.setAttribute("y1", y1 + uy * 16);
+    line.setAttribute("x2", x2 - ux * 30);
+    line.setAttribute("y2", y2 - uy * 30);
+    line.setAttribute("stroke", color);
+    line.setAttribute("stroke-width", "14");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("opacity", "0.88");
+
+    const head = document.createElementNS(ns, "polygon");
+    const tip = `${x2 - ux * 6},${y2 - uy * 6}`;
+    const p1 = `${x2 - ux * 34 + px * 20},${y2 - uy * 34 + py * 20}`;
+    const p2 = `${x2 - ux * 34 - px * 20},${y2 - uy * 34 - py * 20}`;
+    head.setAttribute("points", `${tip} ${p1} ${p2}`);
+    head.setAttribute("fill", color);
+    head.setAttribute("opacity", "0.88");
+
+    svg.appendChild(line);
+    svg.appendChild(head);
+  }
+
+  function slidePiece(el, fFile, fRank, tFile, tRank) {
+    if (!el) return;
+    const sFrom = toScreen(fFile, fRank);
+    const sTo = toScreen(tFile, tRank);
+    const dx = (sFrom.col - sTo.col) * 100;
+    const dy = (sFrom.row - sTo.row) * 100;
+    el.style.transition = "none";
+    el.style.transform = `translate(${dx}%, ${dy}%)`;
+    void el.offsetWidth;
+    el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+    el.style.transform = "translate(0, 0)";
+  }
+
+  // ---------------- Raccourcis d'erreurs ----------------
+  function setupJumpBtn(id, label, tip, list) {
+    const btn = document.getElementById(id);
+    btn.textContent = `${label} (${list.length})`;
+    btn.dataset.tip = tip;
+    btn.disabled = list.length === 0;
+    btn.onclick = () => {
+      exitBranch(false);
+      const nxt = list.find(i => i > curIdx);
+      goTo(nxt !== undefined ? nxt : list[0], "forward");
+    };
+  }
+
+  function updateJumpButtons() {
+    const targetSide = flipped ? "Noirs" : "Blancs";
+    const targetPlayer = flipped ? blackPlayer : whitePlayer;
+
+    const inaccIdx = MOVES
+      .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 50 && m.cpl < 100 ? i : -1))
+      .filter(i => i >= 0);
+    const mistakeIdx = MOVES
+      .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 100 && m.cpl < 200 ? i : -1))
+      .filter(i => i >= 0);
+    const blunderIdx = MOVES
+      .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 200 ? i : -1))
+      .filter(i => i >= 0);
+
+    setupJumpBtn("btnInacc", "Imprécision", `Aller à la prochaine imprécision de ${targetPlayer}`, inaccIdx);
+    setupJumpBtn("btnMistake", "Erreur", `Aller à la prochaine erreur de ${targetPlayer}`, mistakeIdx);
+    setupJumpBtn("btnBlunder", "Gaffe", `Aller à la prochaine gaffe de ${targetPlayer}`, blunderIdx);
+  }
+  updateJumpButtons();
+
+  // ---------------- Bandeaux joueurs & barre d'évaluation ----------------
+  const CLOCK_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5" stroke-linecap="round"/></svg>`;
+
+  function formatClock(sec) {
+    if (sec === null || sec === undefined) return "";
+    const s = Math.max(0, sec);
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    if (hrs > 0) return `${hrs}:${String(mins).padStart(2, "0")}:${String(Math.floor(rem)).padStart(2, "0")}`;
+    if (s < 20 && Math.abs(rem - Math.round(rem)) > 0.01) return `${mins}:${rem.toFixed(1).padStart(4, "0")}`;
+    return `${mins}:${String(Math.floor(rem)).padStart(2, "0")}`;
+  }
+
+  function renderPlayerBars(boardPieces, m) {
+    const cur = {};
+    let wMat = 0, bMat = 0;
+    for (const p of boardPieces) {
+      cur[p.sym] = (cur[p.sym] || 0) + 1;
+      const v = MAT_VALS[p.sym.toLowerCase()] || 0;
+      if (p.sym === p.sym.toUpperCase()) wMat += v;
+      else bMat += v;
+    }
+
+    const capByWhite = [];
+    for (const sym of ["p", "n", "b", "r", "q"]) {
+      const missing = Math.max(0, START_COUNTS[sym] - (cur[sym] || 0));
+      for (let i = 0; i < missing; i++) capByWhite.push(sym);
+    }
+    const capByBlack = [];
+    for (const sym of ["P", "N", "B", "R", "Q"]) {
+      const missing = Math.max(0, START_COUNTS[sym] - (cur[sym] || 0));
+      for (let i = 0; i < missing; i++) capByBlack.push(sym);
+    }
+
+    const fenTurn = (m.fen_after.split(" ")[1] || "w") === "w" ? "white" : "black";
+    const activeSide = m.outcome ? null : fenTurn;
+
+    function fillBar(elId, side) {
+      const meta = PLAYERS[side] || { name: side === "white" ? whitePlayer : blackPlayer };
+      const caps = side === "white" ? capByWhite : capByBlack;
+      const adv = side === "white" ? (wMat - bMat) : (bMat - wMat);
+      const initial = (meta.name || "?").trim().charAt(0).toUpperCase();
+      const avatarHtml = meta.avatar
+        ? `<img class="p-avatar" src="${meta.avatar}" alt="" />`
+        : `<div class="p-avatar">${initial}</div>`;
+      const eloHtml = meta.elo ? `<span class="p-elo">(~${meta.elo})</span>` : "";
+
+      const capsHtml = caps.map((s, idx) => {
+        const cls = [];
+        if (s === s.toLowerCase()) cls.push("cap-black");
+        if (idx > 0 && caps[idx - 1] !== s) cls.push("cap-sep");
+        const attr = cls.length ? ` class="${cls.join(" ")}"` : "";
+        return `<img src="${PIECES[s]}"${attr} alt="" />`;
+      }).join("");
+
+      const advHtml = adv > 0 ? `<span class="p-adv">+${adv}</span>` : "";
+
+      const clkSec = side === "white" ? m.white_clk : m.black_clk;
+      const isActive = !m.is_branch && side === activeSide;
+      const baseT = m.base_time;
+      const isLow = clkSec !== null && clkSec !== undefined && (
+        clkSec < 10 || (baseT !== null && baseT !== undefined && clkSec < 0.1 * baseT)
+      );
+      const sideCls = side === "white" ? "side-white" : "side-black";
+      const clkClasses = ["p-clock", sideCls];
+      if (isActive) clkClasses.push("active");
+      if (isLow) clkClasses.push("low");
+      const clkHtml = (clkSec !== null && clkSec !== undefined)
+        ? `<div class="${clkClasses.join(" ")}">${isActive ? CLOCK_SVG : ""}<span>${formatClock(clkSec)}</span></div>`
+        : "";
+
+      document.getElementById(elId).innerHTML =
+        `${avatarHtml}<div class="p-info">` +
+        `<div class="p-head"><span class="p-name">${meta.name}</span>${eloHtml}</div>` +
+        `<div class="p-cap">${capsHtml}${advHtml}</div></div>${clkHtml}`;
+    }
+
+    fillBar("playerTop", flipped ? "white" : "black");
+    fillBar("playerBot", flipped ? "black" : "white");
+  }
+
+  function updateEvalBar(m) {
+    const wPct = m.white_pct;
+    const bPct = 100 - wPct;
+    const topEl = document.getElementById("barTop");
+    const botEl = document.getElementById("barBot");
+    const scoreEl = document.getElementById("evalScore");
+    const wAhead = m.eval_after >= 0;
+
+    if (!flipped) {
+      topEl.className = "eval-black"; topEl.style.height = `${bPct}%`;
+      botEl.className = "eval-white"; botEl.style.height = `${wPct}%`;
+      scoreEl.style.top = wAhead ? "auto" : "5px";
+      scoreEl.style.bottom = wAhead ? "5px" : "auto";
+    } else {
+      topEl.className = "eval-white"; topEl.style.height = `${wPct}%`;
+      botEl.className = "eval-black"; botEl.style.height = `${bPct}%`;
+      scoreEl.style.top = wAhead ? "5px" : "auto";
+      scoreEl.style.bottom = wAhead ? "auto" : "5px";
+    }
+    scoreEl.style.color = wAhead ? "#1A1D24" : "#F3F4F6";
+    if (m.checkmate_side) {
+      scoreEl.textContent = m.checkmate_side === "Blancs" ? "1-0" : "0-1";
+    } else if (m.mate_after !== null && m.mate_after !== undefined && m.mate_after !== 0) {
+      scoreEl.textContent = `M${Math.abs(m.mate_after)}`;
+    } else {
+      const evalPawns = Math.round(m.eval_after / 10) / 10;
+      if (evalPawns === 0) {
+        scoreEl.textContent = "0.0";
+      } else {
+        const sign = evalPawns > 0 ? "+" : "-";
+        const absVal = Math.abs(evalPawns);
+        scoreEl.textContent = `${sign}${absVal >= 10 ? absVal.toFixed(0) : absVal.toFixed(1)}`;
+      }
+    }
+  }
+
+  function renderArrows(m) {
+    const svg = document.getElementById("arrows");
+    svg.innerHTML = "";
+    if (m.uci) {
+      drawArrow(svg, m.uci, m.color);
+    }
+    if (m.best_uci && !m.is_best) {
+      drawArrow(svg, m.best_uci, "#81B64C");
+    }
+  }
+
+  function updateAnalysisPanel(m) {
+    const banner = document.getElementById("banner");
+
+    if (m.is_start) {
+      document.getElementById("moveTitle").textContent = "Position de départ";
+      document.getElementById("lblPlayed").textContent = "Coup joué";
+      document.getElementById("valPlayed").textContent = "–";
+      document.getElementById("valBest").textContent = "–";
+
+      banner.style.color = "#9CA3AF";
+      banner.style.background = "rgba(255, 255, 255, 0.05)";
+      banner.style.borderColor = "rgba(255, 255, 255, 0.14)";
+      document.getElementById("bannerLabel").textContent = "● Début de la partie";
+      document.getElementById("bannerDetail").textContent = "";
+
+      document.getElementById("evalLine").innerHTML =
+        `Évaluation initiale : <strong>${m.eval_before_txt}</strong> (${m.eval_before_desc})`;
+      return;
+    }
+
+    if (m.is_branch) {
+      const playerName = m.side_lbl === "Blancs" ? whitePlayer : blackPlayer;
+      const posTxt = branch ? `${branchIdx + 1}/${branch.moves.length}` : "1/1";
+      document.getElementById("moveTitle").innerHTML =
+        `<span>Coup ${m.move_num} – ${playerName} (${m.side_lbl})</span>` +
+        `<span class="branch-tag">🔀 Variante ${posTxt}</span>`;
+    } else {
+      document.getElementById("moveTitle").textContent = `Coup ${m.move_num} – ${m.player} (${m.side_lbl})`;
+    }
+
+    if (m.is_branch && m.depth === 0 && !m.outcome) {
+      document.getElementById("lblPlayed").textContent = "Coup joué";
+      document.getElementById("valPlayed").textContent = m.san;
+      document.getElementById("valBest").textContent = m.best_san || "…";
+
+      banner.style.color = "#9CA3AF";
+      banner.style.background = "rgba(255, 255, 255, 0.05)";
+      banner.style.borderColor = "rgba(255, 255, 255, 0.14)";
+      document.getElementById("bannerLabel").textContent = sfFailed ? "● Mode hors ligne" : "● Analyse Stockfish en cours…";
+      document.getElementById("bannerDetail").textContent = "";
+
+      document.getElementById("evalLine").innerHTML =
+        `Évaluation avant le coup : <strong>${m.eval_before_txt}</strong> (${m.eval_before_desc})`;
+      return;
+    }
+
+    document.getElementById("lblPlayed").textContent = `Coup joué (${m.arrow_name})`;
+    document.getElementById("valPlayed").textContent = m.san;
+    document.getElementById("valBest").textContent = m.best_san;
+
+    if (m.label === "Imprécision") {
+      banner.style.color = "#FFE066";
+      banner.style.background = "rgba(255, 212, 59, 0.16)";
+      banner.style.borderColor = "rgba(255, 212, 59, 0.55)";
+    } else if (m.label === "Gaffe") {
+      banner.style.color = "#FF7A6B";
+      banner.style.background = "rgba(231, 76, 60, 0.18)";
+      banner.style.borderColor = "rgba(231, 76, 60, 0.56)";
+    } else {
+      banner.style.color = m.color;
+      banner.style.background = `${m.color}1A`;
+      banner.style.borderColor = `${m.color}66`;
+    }
+    document.getElementById("bannerLabel").textContent = `● ${m.label}`;
+    document.getElementById("bannerDetail").textContent = m.detail;
+
+    document.getElementById("evalLine").innerHTML =
+      `Évaluation : <strong>${m.eval_before_txt}</strong> (${m.eval_before_desc}) ` +
+      `→ <strong>${m.eval_after_txt}</strong> (${m.eval_after_desc})`;
+  }
+
+  // ---------------- Rendu principal ----------------
+  function render(animMode, undoneMove) {
+    const m = getActiveState();
+    if (!m) return;
+
+    const fromSq = m.uci ? parseSq(m.uci.slice(0, 2)) : null;
+    const toSq = m.uci ? parseSq(m.uci.slice(2, 4)) : null;
+    const legalMap = new Map(legalTargets.map(mv => [mv.to, mv]));
+
+    const sqEl = document.getElementById("squares");
+    sqEl.innerHTML = "";
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const { file, rank } = screenToBoard(col, row);
+        const sqStr = sqName(file, rank);
+        const isLight = (file + rank) % 2 === 1;
+        const isLast = Boolean(
+          fromSq && toSq && (
+            (file === fromSq.file && rank === fromSq.rank) ||
+            (file === toSq.file && rank === toSq.rank)
+          )
+        );
+        const classes = ["sq", isLight ? "light" : "dark"];
+        if (isLast) classes.push("last");
+        if (selectedSq === sqStr) classes.push("selected");
+        if (legalMap.has(sqStr)) {
+          const mv = legalMap.get(sqStr);
+          classes.push(mv.captured ? "legal-cap" : "legal-empty");
+        }
+
+        const div = document.createElement("div");
+        div.className = classes.join(" ");
+        div.dataset.sq = sqStr;
+        const txtColor = isLight ? "#B58863" : "#F0D9B5";
+        if (col === 0) div.innerHTML += `<span class="coord coord-rank" style="color:${txtColor}">${rank + 1}</span>`;
+        if (row === 7) div.innerHTML += `<span class="coord coord-file" style="color:${txtColor}">${FILES[file]}</span>`;
+        sqEl.appendChild(div);
+      }
+    }
+
+    const piecesEl = document.getElementById("pieces");
+    piecesEl.innerHTML = "";
+    const boardPieces = parseFen(m.fen_after);
+    renderPlayerBars(boardPieces, m);
+    const domBySq = {};
+    const symBySq = {};
+
+    for (const p of boardPieces) {
+      const s = toScreen(p.file, p.rank);
+      const img = document.createElement("img");
+      img.src = PIECES[p.sym];
+      img.className = "piece";
+      img.style.left = `${s.col * 12.5}%`;
+      img.style.top = `${s.row * 12.5}%`;
+      img.dataset.sq = sqName(p.file, p.rank);
+      piecesEl.appendChild(img);
+      const key = `${p.file}-${p.rank}`;
+      domBySq[key] = img;
+      symBySq[key] = p.sym;
+    }
+
+    if (animMode === "forward" && fromSq && toSq) {
+      const movedSym = symBySq[`${toSq.file}-${toSq.rank}`];
+      slidePiece(domBySq[`${toSq.file}-${toSq.rank}`], fromSq.file, fromSq.rank, toSq.file, toSq.rank);
+      if (movedSym && movedSym.toLowerCase() === "k" && Math.abs(fromSq.file - toSq.file) === 2) {
+        const rFrom = toSq.file > fromSq.file ? 7 : 0;
+        const rTo = toSq.file > fromSq.file ? 5 : 3;
+        slidePiece(domBySq[`${rTo}-${toSq.rank}`], rFrom, fromSq.rank, rTo, toSq.rank);
+      }
+    } else if (animMode === "backward" && undoneMove && undoneMove.uci) {
+      const uFrom = parseSq(undoneMove.uci.slice(0, 2));
+      const uTo = parseSq(undoneMove.uci.slice(2, 4));
+      const backSym = symBySq[`${uFrom.file}-${uFrom.rank}`];
+      slidePiece(domBySq[`${uFrom.file}-${uFrom.rank}`], uTo.file, uTo.rank, uFrom.file, uFrom.rank);
+      if (backSym && backSym.toLowerCase() === "k" && Math.abs(uFrom.file - uTo.file) === 2) {
+        const rFrom = uTo.file > uFrom.file ? 7 : 0;
+        const rTo = uTo.file > uFrom.file ? 5 : 3;
+        slidePiece(domBySq[`${rFrom}-${uFrom.rank}`], rTo, uFrom.rank, rFrom, uFrom.rank);
+      }
+    }
+
+    renderArrows(m);
+    updateEvalBar(m);
+    updateAnalysisPanel(m);
+
+    const btnExitBranch = document.getElementById("btnExitBranch");
+    if (branch) {
+      btnExitBranch.classList.add("visible");
+    } else {
+      btnExitBranch.classList.remove("visible");
+    }
+
+    slider.value = branch ? branch.anchorIdx : curIdx;
+    document.getElementById("sliderLbl").textContent = m.slider_lbl;
+
+    const outEl = document.getElementById("outcomePill");
+    if (m.outcome) {
+      outEl.textContent = `🏁 ${m.outcome}`;
+      outEl.style.display = "block";
+    } else {
+      outEl.style.display = "none";
+    }
+
+    if (branch) {
+      document.getElementById("btnFirst").disabled = false;
+      document.getElementById("btnPrev").disabled = false;
+      document.getElementById("btnNext").disabled = branchIdx >= branch.moves.length - 1;
+      document.getElementById("btnLast").disabled = branchIdx >= branch.moves.length - 1;
+    } else {
+      document.getElementById("btnFirst").disabled = curIdx === 0;
+      document.getElementById("btnPrev").disabled = curIdx === 0;
+      document.getElementById("btnNext").disabled = curIdx === MOVES.length - 1;
+      document.getElementById("btnLast").disabled = curIdx === MOVES.length - 1;
+    }
+  }
+
+  // ---------------- Navigation & variantes ----------------
+  function clearSelection() {
+    selectedSq = null;
+    legalTargets = [];
+  }
+
+  function closePromo() {
+    pendingPromo = null;
+    document.getElementById("promoBackdrop").style.display = "none";
+  }
+
+  function refreshActiveBranchUI(node) {
+    if (getActiveState() !== node) return;
+    updateEvalBar(node);
+    renderArrows(node);
+    updateAnalysisPanel(node);
+  }
+
+  function triggerBranchEval(node) {
+    if (!node || !node.is_branch) return;
+    sfJobId += 1;
+    const jobId = sfJobId;
+
+    const runAfterEval = () => {
+      if (jobId !== sfJobId || node.outcome) return;
+      runSearch(
+        jobId,
+        node.fen_after,
+        14,
+        (res) => {
+          node.eval_after = res.whiteCp;
+          node.mate_after = res.whiteMate;
+          node.white_pct = res.whitePct;
+          node.depth = res.depth;
+          node.next_best_uci = res.bestUci;
+          node.next_best_san = res.bestSan;
+          recomputeBranchClassification(node);
+          refreshActiveBranchUI(node);
+        },
+        null,
+      );
+    };
+
+    if (node.needs_before_sync || !node.orig_best_uci) {
+      if (evalCache.has(node.fen_before)) {
+        const cachedBefore = evalCache.get(node.fen_before);
+        node.eval_before = cachedBefore.whiteCp;
+        node.mate_before = cachedBefore.whiteMate;
+        node.sf_best_uci = cachedBefore.bestUci;
+        node.sf_best_san = cachedBefore.bestSan;
+        if (!node.orig_best_uci) {
+          node.orig_best_uci = cachedBefore.bestUci;
+          node.orig_best_san = cachedBefore.bestSan;
+        }
+        node.needs_before_sync = false;
+        recomputeBranchClassification(node);
+        refreshActiveBranchUI(node);
+        runAfterEval();
+      } else {
+        runSearch(
+          jobId,
+          node.fen_before,
+          12,
+          (res) => {
+            node.eval_before = res.whiteCp;
+            node.mate_before = res.whiteMate;
+            node.sf_best_uci = res.bestUci;
+            node.sf_best_san = res.bestSan;
+            if (!node.orig_best_uci) {
+              node.orig_best_uci = res.bestUci;
+              node.orig_best_san = res.bestSan;
+            }
+            if (node.outcome) recomputeBranchClassification(node);
+            refreshActiveBranchUI(node);
+          },
+          () => {
+            node.needs_before_sync = false;
+            runAfterEval();
+          },
+        );
+      }
+    } else {
+      runAfterEval();
+    }
+  }
+
+  function exitBranch(doRender = true) {
+    if (!branch) return;
+    const targetIdx = branch.anchorIdx;
+    const undone = branchIdx === 0 ? branch.moves[0] : null;
+    branch = null;
+    branchIdx = -1;
+    clearSelection();
+    closePromo();
+    cancelLiveEval();
+    curIdx = targetIdx;
+    if (doRender) render(undone ? "backward" : "none", undone);
+  }
+
+  function goTo(idx, animMode = "forward") {
+    clearSelection();
+    closePromo();
+    cancelLiveEval();
+    if (branch) {
+      branch = null;
+      branchIdx = -1;
+    }
+    const nextIdx = Math.max(0, Math.min(MOVES.length - 1, idx));
+    const undoneMove = (animMode === "backward" && curIdx === nextIdx + 1) ? MOVES[curIdx] : null;
+    curIdx = nextIdx;
+    render(animMode, undoneMove);
+  }
+
+  function stepBack() {
+    clearSelection();
+    closePromo();
+    if (branch) {
+      if (branchIdx > 0) {
+        const undone = branch.moves[branchIdx];
+        branchIdx -= 1;
+        render("backward", undone);
+        if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+          triggerBranchEval(branch.moves[branchIdx]);
+        }
+      } else {
+        exitBranch(true);
+      }
+      return;
+    }
+    goTo(curIdx - 1, "backward");
+  }
+
+  function stepForward() {
+    clearSelection();
+    closePromo();
+    if (branch) {
+      if (branchIdx < branch.moves.length - 1) {
+        branchIdx += 1;
+        render("forward", null);
+        if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+          triggerBranchEval(branch.moves[branchIdx]);
+        }
+      }
+      return;
+    }
+    goTo(curIdx + 1, "forward");
+  }
+
+  function stepFirst() {
+    goTo(0, "none");
+  }
+
+  function stepLast() {
+    clearSelection();
+    closePromo();
+    if (branch) {
+      branchIdx = branch.moves.length - 1;
+      render("none", null);
+      if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+        triggerBranchEval(branch.moves[branchIdx]);
+      }
+      return;
+    }
+    goTo(MOVES.length - 1, "none");
+  }
+
+  function describeBranchOutcome(chess, sideLbl) {
+    if (chess.isCheckmate()) return `Variante · Échec et mat pour les ${sideLbl}`;
+    if (chess.isStalemate()) return "Variante · Partie nulle par pat";
+    if (chess.isInsufficientMaterial()) return "Variante · Matériel insuffisant";
+    if (chess.isThreefoldRepetition()) return "Variante · Nulle par répétition";
+    if (chess.isDraw()) return "Variante · Partie nulle";
+    return null;
+  }
+
+  function playUserMove(fromSq, toSq, promotion = undefined, fromDrag = false) {
+    if (!ChessCtor) return;
+    const curState = getActiveState();
+    if (!curState) return;
+
+    const chess = new ChessCtor(curState.fen_after);
+    let mv;
+    try {
+      mv = chess.move({ from: fromSq, to: toSq, promotion });
+    } catch (_) {
+      return;
+    }
+    if (!mv) return;
+
+    const uci = mv.from + mv.to + (mv.promotion || "");
+    clearSelection();
+    closePromo();
+
+    // Si le coup joué correspond à la suite de la partie originale, on avance sans ouvrir de variante
+    if (!branch && curIdx + 1 < MOVES.length && MOVES[curIdx + 1].uci === uci) {
+      goTo(curIdx + 1, fromDrag ? "none" : "forward");
+      return;
+    }
+
+    // Si le coup joué correspond au coup suivant déjà présent dans la variante active
+    if (branch && branchIdx + 1 < branch.moves.length && branch.moves[branchIdx + 1].uci === uci) {
+      branchIdx += 1;
+      render(fromDrag ? "none" : "forward", null);
+      if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+        triggerBranchEval(branch.moves[branchIdx]);
+      }
+      return;
+    }
+
+    // Récupère le meilleur coup de la position avant le coup joué (si déjà connu)
+    let origBestUci = null;
+    let origBestSan = null;
+    if (!branch && curIdx + 1 < MOVES.length && MOVES[curIdx + 1].best_uci) {
+      origBestUci = MOVES[curIdx + 1].best_uci;
+      origBestSan = MOVES[curIdx + 1].best_san;
+    } else if (branch && curState.next_best_uci) {
+      origBestUci = curState.next_best_uci;
+      origBestSan = curState.next_best_san;
+    } else if (evalCache.has(curState.fen_after)) {
+      const c = evalCache.get(curState.fen_after);
+      origBestUci = c.bestUci;
+      origBestSan = c.bestSan;
+    }
+
+    const isFromMainline = !branch;
+    const playedMainlineBest = isFromMainline && curIdx + 1 < MOVES.length && MOVES[curIdx + 1].best_uci === uci;
+
+    if (!branch) {
+      branch = { anchorIdx: curIdx, moves: [] };
+      branchIdx = -1;
+    } else if (branchIdx < branch.moves.length - 1) {
+      branch.moves = branch.moves.slice(0, branchIdx + 1);
+    }
+
+    const sideLbl = mv.color === "w" ? "Blancs" : "Noirs";
+    const moveNum = parseInt((curState.fen_after.split(" ")[5] || "1"), 10);
+    const dots = mv.color === "w" ? "." : "...";
+    const isMate = chess.isCheckmate();
+    const outcome = describeBranchOutcome(chess, sideLbl);
+    const checkmateSide = isMate ? sideLbl : null;
+
+    let initEval = curState.eval_after;
+    let initMate = curState.mate_after;
+    let initPct = curState.white_pct;
+    if (isMate) {
+      initEval = mv.color === "w" ? 1000 : -1000;
+      initMate = 0;
+      initPct = mv.color === "w" ? 100.0 : 0.0;
+    } else if (outcome) {
+      initEval = 0;
+      initMate = null;
+      initPct = 50.0;
+    }
+
+    const [ebTxt, ebDesc] = formatEvalAndDesc(curState.eval_after, curState.mate_after, null);
+    const [eaTxt, eaDesc] = formatEvalAndDesc(initEval, initMate, checkmateSide);
+
+    const newNode = {
+      is_branch: true,
+      fen_before: curState.fen_after,
+      fen_after: chess.fen(),
+      uci,
+      san: mv.san,
+      side_lbl: sideLbl,
+      move_num: moveNum,
+      slider_lbl: `Variante : ${moveNum}${dots} ${mv.san}`,
+      eval_before: curState.eval_after,
+      mate_before: curState.mate_after,
+      eval_after: initEval,
+      mate_after: initMate,
+      white_pct: initPct,
+      checkmate_side: checkmateSide,
+      eval_before_txt: ebTxt,
+      eval_before_desc: ebDesc,
+      eval_after_txt: eaTxt,
+      eval_after_desc: eaDesc,
+      outcome,
+      white_clk: curState.white_clk,
+      black_clk: curState.black_clk,
+      base_time: curState.base_time,
+      orig_best_uci: origBestUci,
+      orig_best_san: origBestSan,
+      best_uci: origBestUci,
+      best_san: origBestSan || "…",
+      is_best: false,
+      next_best_uci: null,
+      next_best_san: null,
+      cpl: 0,
+      label: "",
+      detail: "",
+      color: "#4D8CC4",
+      arrow_name: "en cours…",
+      depth: 0,
+      needs_before_sync: isFromMainline,
+      played_mainline_best: playedMainlineBest,
+      sf_best_uci: null,
+      sf_best_san: null,
+    };
+
+    recomputeBranchClassification(newNode);
+    branch.moves.push(newNode);
+    branchIdx = branch.moves.length - 1;
+    render(fromDrag ? "none" : "forward", null);
+    triggerBranchEval(newNode);
+  }
+
+  function openPromotionPicker(fromSq, toSq, color, fromDrag) {
+    pendingPromo = { fromSq, toSq, fromDrag };
+    const { file, rank } = parseSq(toSq);
+    const screen = toScreen(file, rank);
+    const menu = document.getElementById("promoMenu");
+    const backdrop = document.getElementById("promoBackdrop");
+
+    const order = screen.row === 0 ? ["q", "r", "b", "n"] : ["n", "b", "r", "q"];
+    menu.style.left = `${screen.col * 12.5}%`;
+    menu.style.top = screen.row === 0 ? "0%" : "50%";
+    menu.innerHTML = order.map(p => {
+      const sym = color === "w" ? p.toUpperCase() : p;
+      return `<button class="promo-opt" data-p="${p}"><img src="${PIECES[sym]}" alt="${p}" /></button>`;
+    }).join("");
+
+    menu.querySelectorAll(".promo-opt").forEach(btn => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const choice = btn.dataset.p;
+        const p = pendingPromo;
+        closePromo();
+        if (p) playUserMove(p.fromSq, p.toSq, choice, p.fromDrag);
+      };
+    });
+    backdrop.style.display = "block";
+  }
+
+  function attemptMove(fromSq, toSq, fromDrag) {
+    const match = legalTargets.filter(mv => mv.from === fromSq && mv.to === toSq);
+    if (!match.length) return false;
+    if (match.some(mv => mv.promotion)) {
+      openPromotionPicker(fromSq, toSq, match[0].color, fromDrag);
+      return true;
+    }
+    playUserMove(fromSq, toSq, undefined, fromDrag);
+    return true;
+  }
+
+  // ---------------- Clic & glisser-déposer ----------------
+  document.getElementById("promoBackdrop").addEventListener("pointerdown", (e) => {
+    if (e.target.id === "promoBackdrop") {
+      closePromo();
+      clearSelection();
+      render("none", null);
+    }
+  });
+
+  boardEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !ChessCtor || pendingPromo) return;
+    const sq = pointerToSquare(e.clientX, e.clientY);
+    if (!sq) return;
+
+    const curState = getActiveState();
+    if (!curState) return;
+
+    if (selectedSq && attemptMove(selectedSq, sq, false)) {
+      return;
+    }
+
+    const chess = new ChessCtor(curState.fen_after);
+    const piece = chess.get(sq);
+
+    if (piece && piece.color === chess.turn()) {
+      const wasSame = selectedSq === sq;
+      selectedSq = sq;
+      legalTargets = chess.moves({ square: sq, verbose: true });
+      render("none", null);
+
+      const sym = piece.color === "w" ? piece.type.toUpperCase() : piece.type;
+      const srcImg = document.querySelector(`.piece[data-sq="${sq}"]`);
+      dragState = {
+        fromSq: sq,
+        wasSame,
+        sym,
+        srcImg,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        ghost: null,
+      };
+      boardEl.setPointerCapture(e.pointerId);
+    } else if (selectedSq) {
+      clearSelection();
+      render("none", null);
+    }
+  });
+
+  boardEl.addEventListener("pointermove", (e) => {
+    if (!dragState) return;
+    const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+    if (!dragState.active && dist > 5) {
+      dragState.active = true;
+      if (dragState.srcImg) dragState.srcImg.classList.add("dragging-src");
+      const ghost = document.createElement("img");
+      ghost.src = PIECES[dragState.sym];
+      ghost.className = "drag-ghost";
+      const sqSize = boardEl.getBoundingClientRect().width / 8;
+      ghost.style.width = `${sqSize}px`;
+      ghost.style.height = `${sqSize}px`;
+      document.body.appendChild(ghost);
+      dragState.ghost = ghost;
+    }
+    if (dragState.active && dragState.ghost) {
+      dragState.ghost.style.left = `${e.clientX}px`;
+      dragState.ghost.style.top = `${e.clientY}px`;
+    }
+  });
+
+  function finishDrag(e) {
+    if (!dragState) return;
+    const d = dragState;
+    dragState = null;
+
+    if (d.ghost) d.ghost.remove();
+    if (d.srcImg) d.srcImg.classList.remove("dragging-src");
+
+    const dropSq = pointerToSquare(e.clientX, e.clientY);
+    if (d.active) {
+      if (dropSq && dropSq !== d.fromSq && attemptMove(d.fromSq, dropSq, true)) {
+        return;
+      }
+      clearSelection();
+      render("none", null);
+    } else if (d.wasSame) {
+      clearSelection();
+      render("none", null);
+    }
+  }
+
+  boardEl.addEventListener("pointerup", finishDrag);
+  boardEl.addEventListener("pointercancel", finishDrag);
+
+  // ---------------- Contrôles & clavier ----------------
+  document.getElementById("btnFirst").onclick = stepFirst;
+  document.getElementById("btnPrev").onclick = stepBack;
+  document.getElementById("btnNext").onclick = stepForward;
+  document.getElementById("btnLast").onclick = stepLast;
+  document.getElementById("btnExitBranch").onclick = () => exitBranch(true);
+  slider.oninput = (e) => goTo(parseInt(e.target.value, 10), "none");
+
+  document.getElementById("chkFlip").onchange = (e) => {
+    flipped = e.target.checked;
+    closePromo();
+    updateJumpButtons();
+    render("none", null);
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") { e.preventDefault(); stepBack(); }
+    if (e.key === "ArrowRight") { e.preventDefault(); stepForward(); }
+    if (e.key === "Escape" && branch) { e.preventDefault(); exitBranch(true); }
+  });
+
+  render("none", null);
+</script>
+</body>
+</html>
+"""
+
+
 def render_sliding_board_viewer(
     moves: list[dict],
     board_size: int = 420,
@@ -807,747 +2490,13 @@ def render_sliding_board_viewer(
     checked_attr = "checked" if default_flip else ""
     flipped_js = "true" if default_flip else "false"
 
-    html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8" />
-    <style>
-      * {{ box-sizing: border-box; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }}
-      body {{ margin: 0; padding: 4px 0; background: transparent; color: #FAFAFA; overflow-x: hidden; }}
-      .layout {{ display: flex; gap: 26px; align-items: flex-start; }}
-      .board-zone {{ display: flex; gap: 10px; align-items: stretch; flex-shrink: 0; }}
-      .eval-bar {{
-        width: 34px; height: {board_size}px; border-radius: 6px; overflow: hidden;
-        display: flex; flex-direction: column; position: relative;
-        border: 1px solid rgba(255,255,255,0.16); flex-shrink: 0;
-      }}
-      .eval-black {{ background: #2B2F3A; transition: height 220ms ease; }}
-      .eval-white {{ background: #ECECEC; transition: height 220ms ease; }}
-      .eval-score {{
-        position: absolute; left: 0; right: 0; text-align: center;
-        font-size: 10px; font-weight: 700; pointer-events: none;
-      }}
-      .board {{
-        position: relative; width: {board_size}px; height: {board_size}px;
-        border-radius: 8px; overflow: hidden; user-select: none;
-        box-shadow: 0 4px 18px rgba(0,0,0,0.35);
-      }}
-      .squares {{
-        display: grid; grid-template-columns: repeat(8, 1fr);
-        grid-template-rows: repeat(8, 1fr); width: 100%; height: 100%;
-      }}
-      .sq {{ position: relative; width: 100%; height: 100%; }}
-      .sq.light {{ background: #F0D9B5; }}
-      .sq.dark {{ background: #B58863; }}
-      .sq.last::after {{
-        content: ""; position: absolute; inset: 0; background: rgba(205, 210, 106, 0.50);
-      }}
-      .coord {{ position: absolute; font-size: 10px; font-weight: 700; z-index: 2; pointer-events: none; }}
-      .coord-rank {{ top: 2px; left: 3px; }}
-      .coord-file {{ bottom: 1px; right: 3px; }}
-      .pieces, .arrows {{ position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }}
-      .piece {{ position: absolute; width: 12.5%; height: 12.5%; z-index: 3; will-change: transform; }}
-      .arrows {{ z-index: 4; }}
-
-      .ctrl {{ flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 11px; margin-top: 48px;}}
-      .row {{ display: flex; gap: 8px; align-items: center; }}
-
-      button {{
-        position: relative;
-        background: #2C2C2C;
-        color: #E8E8E8;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        border-radius: 8px;
-        padding: 8px 12px;
-        font-size: 14px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background 0.15s, border-color 0.15s;
-      }}
-      button:hover:not(:disabled) {{
-        background: #3A3A3A;
-        border-color: rgba(255, 255, 255, 0.28);
-      }}
-      button:disabled {{
-        background: #202020;
-        color: #6B6B6B;
-        border-color: rgba(255, 255, 255, 0.06);
-        cursor: not-allowed;
-      }}
-      button[data-tip]::after {{
-        content: attr(data-tip); position: absolute; bottom: calc(100% + 7px); left: 50%;
-        transform: translateX(-50%); background: #181818; color: #F3F4F6;
-        border: 1px solid rgba(255,255,255,0.18); border-radius: 6px; padding: 4px 9px;
-        font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none;
-        opacity: 0; z-index: 999; transition: opacity 0ms;
-      }}
-      button[data-tip]:hover:not(:disabled)::after {{
-        opacity: 1; transition: opacity 80ms ease 50ms;
-      }}
-
-      #btnInacc[data-tip]::after {{
-        left: 0;
-        transform: none;
-      }}
-      #btnBlunder[data-tip]::after {{
-        left: auto;
-        right: 0;
-        transform: none;
-      }}
-
-      .btn-nav {{
-        width: 100px;
-        padding: 8px 6px;
-        font-size: 15px;
-        line-height: 1.1;
-      }}
-      .btn-jump {{
-        flex: 1;
-        min-height: 40px;
-        font-size: 13.5px;
-        padding: 10px 10px;
-      }}
-      #btnInacc:not(:disabled) {{
-        color: #F2CC3D;
-        background: rgba(230, 184, 0, 0.12);
-        border-color: rgba(230, 184, 0, 0.42);
-      }}
-      #btnInacc:hover:not(:disabled) {{
-        background: rgba(230, 184, 0, 0.22);
-        border-color: rgba(230, 184, 0, 0.72);
-      }}
-
-      #btnMistake:not(:disabled) {{
-        color: #F2994A;
-        background: rgba(230, 126, 34, 0.12);
-        border-color: rgba(230, 126, 34, 0.42);
-      }}
-      #btnMistake:hover:not(:disabled) {{
-        background: rgba(230, 126, 34, 0.22);
-        border-color: rgba(230, 126, 34, 0.72);
-      }}
-
-      #btnBlunder:not(:disabled) {{
-        color: #EB6355;
-        background: rgba(192, 57, 43, 0.14);
-        border-color: rgba(192, 57, 43, 0.46);
-      }}
-      #btnBlunder:hover:not(:disabled) {{
-        background: rgba(192, 57, 43, 0.24);
-        border-color: rgba(192, 57, 43, 0.75);
-      }}
-      .flip-wrap {{
-        margin-left: auto;
-        flex-shrink: 0;
-        white-space: nowrap;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 14px;
-        cursor: pointer;
-      }}
-      .flip-wrap input {{ accent-color: #2E6F9E; width: 16px; height: 16px; cursor: pointer; }}
-
-      .slider-head {{ display: flex; justify-content: space-between; font-size: 13px; color: #D1D5DB; margin-bottom: 4px; }}
-      input[type="range"] {{ width: 100%; accent-color: #2E6F9E; cursor: pointer; margin: 0; }}
-      .move-title {{
-        font-size: 20px;
-        font-weight: 700;
-        margin: 22px 0 4px 0;
-        padding-top: 22px;
-        border-top: 1px solid rgba(255, 255, 255, 0.12);
-      }}
-
-      .metrics {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
-      .metric-box {{
-        background: #222222;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        border-radius: 10px;
-        padding: 10px 14px;
-      }}
-      .metric-lbl {{
-        font-size: 13.5px;
-        font-weight: 500;
-        color: #D0D0D0;
-        margin-bottom: 3px;
-      }}
-      .metric-val {{ font-size: 25px; font-weight: 700; color: #FAFAFA; line-height: 1.2; }}
-
-      .banner {{
-        display: flex; align-items: center; justify-content: space-between;
-        min-height: 44px; padding: 8px 14px; border-radius: 8px;
-        border: 1px solid transparent; font-size: 15px; font-weight: 600;
-      }}
-      .eval-line {{ font-size: 13px; color: #9CA3AF; line-height: 1.45; }}
-      .eval-line strong {{ color: #E5E7EB; }}
-
-      .board-col {{ display: flex; flex-direction: column; gap: 6px; }}
-      .eval-bar {{ margin-top: 48px; }}
-      .player-bar {{
-        height: 42px; display: flex; align-items: center; gap: 8px;
-        width: {board_size}px; overflow: hidden;
-      }}
-      .p-avatar {{
-        width: 38px; height: 38px; border-radius: 5px; object-fit: cover;
-        background: #2C2C2C; border: 1px solid rgba(255,255,255,0.14);
-        display: flex; align-items: center; justify-content: center;
-        font-size: 14px; font-weight: 700; color: #D1D5DB; flex-shrink: 0;
-      }}
-      .p-info {{ display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.15; }}
-      .p-head {{ display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }}
-      .p-name {{ font-size: 13.5px; font-weight: 700; color: #FAFAFA; overflow: hidden; text-overflow: ellipsis; }}
-      .p-elo {{ font-size: 12px; color: #9CA3AF; }}
-      .p-cap {{ display: flex; align-items: center; height: 20px; margin-top: 2px; }}
-      .p-cap img {{ width: 19px; height: 19px; margin-right: -5px; }}
-      .p-cap img.cap-sep {{ margin-left: 7px; }}
-      .p-cap img.cap-black {{
-        filter: drop-shadow(0 0 0.9px rgba(255, 255, 255, 0.92))
-                drop-shadow(0 0 1.4px rgba(255, 255, 255, 0.45));
-      }}
-      .p-adv {{ font-size: 12px; font-weight: 700; color: #D1D5DB; margin-left: 10px; }}
-      .p-clock {{
-        margin-left: auto; flex-shrink: 0;
-        display: inline-flex; align-items: center; gap: 6px;
-        min-width: 78px; justify-content: flex-end;
-        padding: 5px 10px; border-radius: 6px;
-        font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
-        border: 1px solid transparent;
-      }}
-      .p-clock.side-white {{
-        background: #8E8E8E; color: #262626;
-      }}
-      .p-clock.side-white.active {{
-        background: #FFFFFF; color: #1A1D24;
-      }}
-      .p-clock.side-black {{
-        background: #2B2B2B; color: #8B8B8B;
-        border-color: rgba(255, 255, 255, 0.08);
-      }}
-      .p-clock.side-black.active {{
-        background: #121212; color: #FFFFFF;
-        border-color: rgba(255, 255, 255, 0.28);
-      }}
-      .p-clock.low {{
-        background: #5C2323; color: #D9A3A3;
-        border-color: rgba(231, 76, 60, 0.35);
-      }}
-      .p-clock.low.active {{
-        background: #C0392B; color: #FFFFFF;
-        border-color: transparent;
-      }}
-      .outcome-pill {{
-        padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
-        color: #E5E7EB; background: rgba(255,255,255,0.06);
-        border: 1px solid rgba(255,255,255,0.14);
-      }}
-
-      @media (max-width: 760px) {{
-        .layout {{ flex-direction: column; gap: 16px; }}
-        .board-zone {{ width: 100%; justify-content: center; }}
-        .board {{ width: min({board_size}px, calc(100vw - 54px)); height: min({board_size}px, calc(100vw - 54px)); }}
-        .eval-bar {{ height: min({board_size}px, calc(100vw - 54px)); }}
-        .player-bar {{ width: min({board_size}px, calc(100vw - 54px)); }}
-        .ctrl {{ width: 100%; }}
-      }}
-    </style>
-    </head>
-    <body>
-    <div class="layout" tabindex="0" id="root">
-      <div class="board-zone">
-        <div class="eval-bar" id="evalBar">
-          <div id="barTop"></div>
-          <div id="barBot"></div>
-          <span class="eval-score" id="evalScore"></span>
-        </div>
-        <div class="board-col">
-          <div class="player-bar" id="playerTop"></div>
-          <div class="board">
-            <div class="squares" id="squares"></div>
-            <div class="pieces" id="pieces"></div>
-            <svg class="arrows" id="arrows" viewBox="0 0 800 800"></svg>
-          </div>
-          <div class="player-bar" id="playerBot"></div>
-        </div>
-      </div>
-
-      <div class="ctrl">
-        <div>
-          <div class="slider-head">
-            <span>Navigation dans la partie</span>
-            <strong id="sliderLbl"></strong>
-          </div>
-          <input type="range" id="plySlider" min="0" max="0" value="0" />
-        </div>
-
-        <div class="row">
-          <button class="btn-nav" id="btnFirst" data-tip="Position de départ">⏮</button>
-          <button class="btn-nav" id="btnPrev" data-tip="Coup précédent">◀</button>
-          <button class="btn-nav" id="btnNext" data-tip="Coup suivant">▶</button>
-          <button class="btn-nav" id="btnLast" data-tip="Dernier coup">⏭</button>
-          <label class="flip-wrap">
-            <input type="checkbox" id="chkFlip" {checked_attr} />
-            <span>Retourner l'échiquier</span>
-          </label>
-        </div>
-
-        <div class="row">
-          <button class="btn-jump" id="btnInacc"></button>
-          <button class="btn-jump" id="btnMistake"></button>
-          <button class="btn-jump" id="btnBlunder"></button>
-        </div>
-
-        <div class="move-title" id="moveTitle"></div>
-
-        <div class="metrics">
-          <div class="metric-box">
-            <div class="metric-lbl" id="lblPlayed"></div>
-            <div class="metric-val" id="valPlayed"></div>
-          </div>
-          <div class="metric-box">
-            <div class="metric-lbl">Meilleur coup (flèche verte)</div>
-            <div class="metric-val" id="valBest"></div>
-          </div>
-        </div>
-
-        <div class="banner" id="banner">
-          <span id="bannerLabel"></span>
-          <span id="bannerDetail"></span>
-        </div>
-
-        <div class="eval-line" id="evalLine"></div>
-        <div class="outcome-pill" id="outcomePill" style="display:none;"></div>
-      </div>
-    </div>
-
-    <script>
-      const PIECES = {pieces_json};
-      const RAW_MOVES = {moves_json};
-      const firstMove = RAW_MOVES[0];
-      const hasClocks = Boolean(firstMove && firstMove.white_clk !== null && firstMove.white_clk !== undefined);
-      const startState = firstMove ? {{
-        is_start: true,
-        fen_after: firstMove.fen_before,
-        uci: null,
-        best_uci: null,
-        best_san: "—",
-        is_best: false,
-        side_lbl: null,
-        first_side: firstMove.side_lbl === "Blancs" ? "white" : "black",
-        label: "Position de départ",
-        detail: "",
-        color: "#9CA3AF",
-        arrow_name: "",
-        slider_lbl: "Position de départ",
-        eval_after: firstMove.eval_before,
-        white_pct: 51.8,
-        mate_after: null,
-        checkmate_side: null,
-        white_clk: hasClocks ? firstMove.base_time : null,
-        black_clk: hasClocks ? firstMove.base_time : null,
-        base_time: firstMove.base_time,
-        cpl: 0,
-        outcome: null,
-        eval_before_txt: firstMove.eval_before_txt,
-        eval_before_desc: firstMove.eval_before_desc,
-      }} : null;
-      const MOVES = startState ? [startState, ...RAW_MOVES] : [];
-      const PLAYERS = {players_json};
-      const FILES = "abcdefgh";
-      const START_COUNTS = {{ P: 8, N: 2, B: 2, R: 2, Q: 1, p: 8, n: 2, b: 2, r: 2, q: 1 }};
-      const MAT_VALS = {{ p: 1, n: 3, b: 3, r: 5, q: 9 }};
-
-      let curIdx = 0;
-      let flipped = {flipped_js};
-
-      const whitePlayer = (MOVES.find(m => m.side_lbl === "Blancs") || {{}}).player || "Blancs";
-      const blackPlayer = (MOVES.find(m => m.side_lbl === "Noirs") || {{}}).player || "Noirs";
-
-      const slider = document.getElementById("plySlider");
-      slider.max = Math.max(0, MOVES.length - 1);
-
-      function setupJumpBtn(id, label, tip, list) {{
-        const btn = document.getElementById(id);
-        btn.textContent = `${{label}} (${{list.length}})`;
-        btn.dataset.tip = tip;
-        btn.disabled = list.length === 0;
-        btn.onclick = () => {{
-          const nxt = list.find(i => i > curIdx);
-          goTo(nxt !== undefined ? nxt : list[0], "forward");
-        }};
-      }}
-
-      function updateJumpButtons() {{
-        const targetSide = flipped ? "Noirs" : "Blancs";
-        const targetPlayer = flipped ? blackPlayer : whitePlayer;
-
-        const inaccIdx = MOVES
-          .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 50 && m.cpl < 100 ? i : -1))
-          .filter(i => i >= 0);
-        const mistakeIdx = MOVES
-          .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 100 && m.cpl < 200 ? i : -1))
-          .filter(i => i >= 0);
-        const blunderIdx = MOVES
-          .map((m, i) => (m.side_lbl === targetSide && m.cpl >= 200 ? i : -1))
-          .filter(i => i >= 0);
-
-        setupJumpBtn("btnInacc", "Imprécision", `Aller à la prochaine imprécision de ${{targetPlayer}}`, inaccIdx);
-        setupJumpBtn("btnMistake", "Erreur", `Aller à la prochaine erreur de ${{targetPlayer}}`, mistakeIdx);
-        setupJumpBtn("btnBlunder", "Gaffe", `Aller à la prochaine gaffe de ${{targetPlayer}}`, blunderIdx);
-      }}
-
-      updateJumpButtons();
-
-      function parseSq(sq) {{
-        return {{ file: sq.charCodeAt(0) - 97, rank: parseInt(sq[1], 10) - 1 }};
-      }}
-      function toScreen(file, rank) {{
-        return flipped ? {{ col: 7 - file, row: rank }} : {{ col: file, row: 7 - rank }};
-      }}
-      function parseFen(fen) {{
-        const out = [];
-        const rows = fen.split(" ")[0].split("/");
-        for (let r = 0; r < 8; r++) {{
-          let f = 0;
-          for (const ch of rows[r]) {{
-            if (ch >= "1" && ch <= "8") f += parseInt(ch, 10);
-            else {{ out.push({{ sym: ch, file: f, rank: 7 - r }}); f++; }}
-          }}
-        }}
-        return out;
-      }}
-
-      function drawArrow(svg, uci, color) {{
-        const a = parseSq(uci.slice(0, 2));
-        const b = parseSq(uci.slice(2, 4));
-        const s1 = toScreen(a.file, a.rank);
-        const s2 = toScreen(b.file, b.rank);
-        const x1 = s1.col * 100 + 50, y1 = s1.row * 100 + 50;
-        const x2 = s2.col * 100 + 50, y2 = s2.row * 100 + 50;
-        const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
-        if (len < 1) return;
-        const ux = dx / len, uy = dy / len, px = -uy, py = ux;
-
-        const ns = "http://www.w3.org/2000/svg";
-        const line = document.createElementNS(ns, "line");
-        line.setAttribute("x1", x1 + ux * 16);
-        line.setAttribute("y1", y1 + uy * 16);
-        line.setAttribute("x2", x2 - ux * 30);
-        line.setAttribute("y2", y2 - uy * 30);
-        line.setAttribute("stroke", color);
-        line.setAttribute("stroke-width", "14");
-        line.setAttribute("stroke-linecap", "round");
-        line.setAttribute("opacity", "0.88");
-
-        const head = document.createElementNS(ns, "polygon");
-        const tip = `${{x2 - ux * 6}},${{y2 - uy * 6}}`;
-        const p1 = `${{x2 - ux * 34 + px * 20}},${{y2 - uy * 34 + py * 20}}`;
-        const p2 = `${{x2 - ux * 34 - px * 20}},${{y2 - uy * 34 - py * 20}}`;
-        head.setAttribute("points", `${{tip}} ${{p1}} ${{p2}}`);
-        head.setAttribute("fill", color);
-        head.setAttribute("opacity", "0.88");
-
-        svg.appendChild(line);
-        svg.appendChild(head);
-      }}
-
-      function slidePiece(el, fFile, fRank, tFile, tRank) {{
-        if (!el) return;
-        const sFrom = toScreen(fFile, fRank);
-        const sTo = toScreen(tFile, tRank);
-        const dx = (sFrom.col - sTo.col) * 100;
-        const dy = (sFrom.row - sTo.row) * 100;
-        el.style.transition = "none";
-        el.style.transform = `translate(${{dx}}%, ${{dy}}%)`;
-        void el.offsetWidth;
-        el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
-        el.style.transform = "translate(0, 0)";
-      }}
-
-      const CLOCK_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5" stroke-linecap="round"/></svg>`;
-
-      function formatClock(sec) {{
-        if (sec === null || sec === undefined) return "";
-        const s = Math.max(0, sec);
-        const hrs = Math.floor(s / 3600);
-        const mins = Math.floor((s % 3600) / 60);
-        const rem = s % 60;
-        if (hrs > 0) {{
-          return `${{hrs}}:${{String(mins).padStart(2, "0")}}:${{String(Math.floor(rem)).padStart(2, "0")}}`;
-        }}
-        if (s < 20 && Math.abs(rem - Math.round(rem)) > 0.01) {{
-          return `${{mins}}:${{rem.toFixed(1).padStart(4, "0")}}`;
-        }}
-        return `${{mins}}:${{String(Math.floor(rem)).padStart(2, "0")}}`;
-      }}
-
-      function renderPlayerBars(boardPieces, m) {{
-        const cur = {{}};
-        let wMat = 0, bMat = 0;
-        for (const p of boardPieces) {{
-          cur[p.sym] = (cur[p.sym] || 0) + 1;
-          const v = MAT_VALS[p.sym.toLowerCase()] || 0;
-          if (p.sym === p.sym.toUpperCase()) wMat += v;
-          else bMat += v;
-        }}
-
-        const capByWhite = [];
-        for (const sym of ["p", "n", "b", "r", "q"]) {{
-          const missing = Math.max(0, START_COUNTS[sym] - (cur[sym] || 0));
-          for (let i = 0; i < missing; i++) capByWhite.push(sym);
-        }}
-        const capByBlack = [];
-        for (const sym of ["P", "N", "B", "R", "Q"]) {{
-          const missing = Math.max(0, START_COUNTS[sym] - (cur[sym] || 0));
-          for (let i = 0; i < missing; i++) capByBlack.push(sym);
-        }}
-
-        const activeSide = m.outcome
-          ? null
-          : (m.is_start ? m.first_side : (m.side_lbl === "Blancs" ? "black" : "white"));
-
-        function fillBar(elId, side) {{
-          const meta = PLAYERS[side] || {{ name: side === "white" ? whitePlayer : blackPlayer }};
-          const caps = side === "white" ? capByWhite : capByBlack;
-          const adv = side === "white" ? (wMat - bMat) : (bMat - wMat);
-          const initial = (meta.name || "?").trim().charAt(0).toUpperCase();
-          const avatarHtml = meta.avatar
-            ? `<img class="p-avatar" src="${{meta.avatar}}" alt="" />`
-            : `<div class="p-avatar">${{initial}}</div>`;
-          const eloHtml = meta.elo ? `<span class="p-elo">(~${{meta.elo}})</span>` : "";
-
-          const capsHtml = caps.map((s, idx) => {{
-            const cls = [];
-            if (s === s.toLowerCase()) cls.push("cap-black");
-            if (idx > 0 && caps[idx - 1] !== s) cls.push("cap-sep");
-            const attr = cls.length ? ` class="${{cls.join(" ")}}"` : "";
-            return `<img src="${{PIECES[s]}}"${{attr}} alt="" />`;
-          }}).join("");
-
-          const advHtml = adv > 0 ? `<span class="p-adv">+${{adv}}</span>` : "";
-
-          const clkSec = side === "white" ? m.white_clk : m.black_clk;
-          const isActive = side === activeSide;
-          const baseT = m.base_time;
-          const isLow = clkSec !== null && clkSec !== undefined && (
-            clkSec < 10 || (baseT !== null && baseT !== undefined && clkSec < 0.1 * baseT)
-          );
-          const sideCls = side === "white" ? "side-white" : "side-black";
-          const clkClasses = ["p-clock", sideCls];
-          if (isActive) clkClasses.push("active");
-          if (isLow) clkClasses.push("low");
-          const clkHtml = (clkSec !== null && clkSec !== undefined)
-            ? `<div class="${{clkClasses.join(" ")}}">${{isActive ? CLOCK_SVG : ""}}<span>${{formatClock(clkSec)}}</span></div>`
-            : "";
-
-          document.getElementById(elId).innerHTML =
-            `${{avatarHtml}}<div class="p-info">` +
-            `<div class="p-head"><span class="p-name">${{meta.name}}</span>${{eloHtml}}</div>` +
-            `<div class="p-cap">${{capsHtml}}${{advHtml}}</div></div>${{clkHtml}}`;
-        }}
-
-        fillBar("playerTop", flipped ? "white" : "black");
-        fillBar("playerBot", flipped ? "black" : "white");
-      }}
-
-      function render(animMode, undoneMove) {{
-        const m = MOVES[curIdx];
-        const fromSq = m.uci ? parseSq(m.uci.slice(0, 2)) : null;
-        const toSq = m.uci ? parseSq(m.uci.slice(2, 4)) : null;
-
-        const sqEl = document.getElementById("squares");
-        sqEl.innerHTML = "";
-        for (let row = 0; row < 8; row++) {{
-          for (let col = 0; col < 8; col++) {{
-            const file = flipped ? 7 - col : col;
-            const rank = flipped ? row : 7 - row;
-            const isLight = (file + rank) % 2 === 1;
-            const isLast = Boolean(
-              fromSq && toSq && (
-                (file === fromSq.file && rank === fromSq.rank) ||
-                (file === toSq.file && rank === toSq.rank)
-              )
-            );
-            const div = document.createElement("div");
-            div.className = `sq ${{isLight ? "light" : "dark"}} ${{isLast ? "last" : ""}}`;
-            const txtColor = isLight ? "#B58863" : "#F0D9B5";
-            if (col === 0) {{
-              div.innerHTML += `<span class="coord coord-rank" style="color:${{txtColor}}">${{rank + 1}}</span>`;
-            }}
-            if (row === 7) {{
-              div.innerHTML += `<span class="coord coord-file" style="color:${{txtColor}}">${{FILES[file]}}</span>`;
-            }}
-            sqEl.appendChild(div);
-          }}
-        }}
-
-        const piecesEl = document.getElementById("pieces");
-        piecesEl.innerHTML = "";
-        const boardPieces = parseFen(m.fen_after);
-        renderPlayerBars(boardPieces, m);
-        const domBySq = {{}};
-        const symBySq = {{}};
-
-        for (const p of boardPieces) {{
-          const s = toScreen(p.file, p.rank);
-          const img = document.createElement("img");
-          img.src = PIECES[p.sym];
-          img.className = "piece";
-          img.style.left = `${{s.col * 12.5}}%`;
-          img.style.top = `${{s.row * 12.5}}%`;
-          piecesEl.appendChild(img);
-          const key = `${{p.file}}-${{p.rank}}`;
-          domBySq[key] = img;
-          symBySq[key] = p.sym;
-        }}
-
-        if (animMode === "forward" && fromSq && toSq) {{
-          const movedSym = symBySq[`${{toSq.file}}-${{toSq.rank}}`];
-          slidePiece(domBySq[`${{toSq.file}}-${{toSq.rank}}`], fromSq.file, fromSq.rank, toSq.file, toSq.rank);
-          if (movedSym && movedSym.toLowerCase() === "k" && Math.abs(fromSq.file - toSq.file) === 2) {{
-            const rFrom = toSq.file > fromSq.file ? 7 : 0;
-            const rTo = toSq.file > fromSq.file ? 5 : 3;
-            slidePiece(domBySq[`${{rTo}}-${{toSq.rank}}`], rFrom, fromSq.rank, rTo, toSq.rank);
-          }}
-        }} else if (animMode === "backward" && undoneMove && undoneMove.uci) {{
-          const uFrom = parseSq(undoneMove.uci.slice(0, 2));
-          const uTo = parseSq(undoneMove.uci.slice(2, 4));
-          const backSym = symBySq[`${{uFrom.file}}-${{uFrom.rank}}`];
-          slidePiece(domBySq[`${{uFrom.file}}-${{uFrom.rank}}`], uTo.file, uTo.rank, uFrom.file, uFrom.rank);
-          if (backSym && backSym.toLowerCase() === "k" && Math.abs(uFrom.file - uTo.file) === 2) {{
-            const rFrom = uTo.file > uFrom.file ? 7 : 0;
-            const rTo = uTo.file > uFrom.file ? 5 : 3;
-            slidePiece(domBySq[`${{rFrom}}-${{uFrom.rank}}`], rTo, uFrom.rank, rFrom, uFrom.rank);
-          }}
-        }}
-
-        const svg = document.getElementById("arrows");
-        svg.innerHTML = "";
-        if (m.uci) {{
-          drawArrow(svg, m.uci, m.color);
-        }}
-        if (m.best_uci && !m.is_best) {{
-          drawArrow(svg, m.best_uci, "#81B64C");
-        }}
-
-        const wPct = m.white_pct;
-        const bPct = 100 - wPct;
-        const topEl = document.getElementById("barTop");
-        const botEl = document.getElementById("barBot");
-        const scoreEl = document.getElementById("evalScore");
-        const wAhead = m.eval_after >= 0;
-
-        if (!flipped) {{
-          topEl.className = "eval-black"; topEl.style.height = `${{bPct}}%`;
-          botEl.className = "eval-white"; botEl.style.height = `${{wPct}}%`;
-          scoreEl.style.top = wAhead ? "auto" : "5px";
-          scoreEl.style.bottom = wAhead ? "5px" : "auto";
-        }} else {{
-          topEl.className = "eval-white"; topEl.style.height = `${{wPct}}%`;
-          botEl.className = "eval-black"; botEl.style.height = `${{bPct}}%`;
-          scoreEl.style.top = wAhead ? "5px" : "auto";
-          scoreEl.style.bottom = wAhead ? "auto" : "5px";
-        }}
-        scoreEl.style.color = wAhead ? "#1A1D24" : "#F3F4F6";
-        if (m.checkmate_side) {{
-          scoreEl.textContent = m.checkmate_side === "Blancs" ? "1-0" : "0-1";
-        }} else if (m.mate_after !== null && m.mate_after !== 0) {{
-          scoreEl.textContent = `M${{Math.abs(m.mate_after)}}`;
-        }} else {{
-          const evalPawns = Math.round(m.eval_after / 10) / 10;
-          if (evalPawns === 0) {{
-            scoreEl.textContent = "0.0";
-          }} else {{
-            const sign = evalPawns > 0 ? "+" : "-";
-            const absVal = Math.abs(evalPawns);
-            scoreEl.textContent = `${{sign}}${{absVal >= 10 ? absVal.toFixed(0) : absVal.toFixed(1)}}`;
-          }}
-        }}
-
-        slider.value = curIdx;
-        document.getElementById("sliderLbl").textContent = m.slider_lbl;
-        if (m.is_start) {{
-          document.getElementById("moveTitle").textContent = "Position de départ";
-          document.getElementById("lblPlayed").textContent = "Coup joué";
-          document.getElementById("valPlayed").textContent = "–";
-          document.getElementById("valBest").textContent = "–";
-
-          const banner = document.getElementById("banner");
-          banner.style.color = "#9CA3AF";
-          banner.style.background = "rgba(255, 255, 255, 0.05)";
-          banner.style.borderColor = "rgba(255, 255, 255, 0.14)";
-          document.getElementById("bannerLabel").textContent = "● Début de la partie";
-          document.getElementById("bannerDetail").textContent = "";
-
-          document.getElementById("evalLine").innerHTML =
-            `Évaluation initiale : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}})`;
-        }} else {{
-          document.getElementById("moveTitle").textContent = `Coup ${{m.move_num}} – ${{m.player}} (${{m.side_lbl}})`;
-          document.getElementById("lblPlayed").textContent = `Coup joué (${{m.arrow_name}})`;
-          document.getElementById("valPlayed").textContent = m.san;
-          document.getElementById("valBest").textContent = m.best_san;
-
-          const banner = document.getElementById("banner");
-          if (m.label === "Imprécision") {{
-            banner.style.color = "#FFE066";
-            banner.style.background = "rgba(255, 212, 59, 0.16)";
-            banner.style.borderColor = "rgba(255, 212, 59, 0.55)";
-          }} else if (m.label === "Gaffe") {{
-            banner.style.color = "#FF7A6B";
-            banner.style.background = "rgba(231, 76, 60, 0.18)";
-            banner.style.borderColor = "rgba(231, 76, 60, 0.56)";
-          }} else {{
-            banner.style.color = m.color;
-            banner.style.background = `${{m.color}}1A`;
-            banner.style.borderColor = `${{m.color}}66`;
-          }}
-          document.getElementById("bannerLabel").textContent = `● ${{m.label}}`;
-          document.getElementById("bannerDetail").textContent = m.detail;
-
-          document.getElementById("evalLine").innerHTML =
-            `Évaluation : <strong>${{m.eval_before_txt}}</strong> (${{m.eval_before_desc}}) ` +
-            `→ <strong>${{m.eval_after_txt}}</strong> (${{m.eval_after_desc}})`;
-        }}
-
-        const outEl = document.getElementById("outcomePill");
-        if (m.outcome) {{
-          outEl.textContent = `🏁 ${{m.outcome}}`;
-          outEl.style.display = "block";
-        }} else {{
-          outEl.style.display = "none";
-        }}
-
-        document.getElementById("btnFirst").disabled = curIdx === 0;
-        document.getElementById("btnPrev").disabled = curIdx === 0;
-        document.getElementById("btnNext").disabled = curIdx === MOVES.length - 1;
-        document.getElementById("btnLast").disabled = curIdx === MOVES.length - 1;
-      }}
-
-      function goTo(idx, animMode = "forward") {{
-        const nextIdx = Math.max(0, Math.min(MOVES.length - 1, idx));
-        const undoneMove = (animMode === "backward" && curIdx === nextIdx + 1) ? MOVES[curIdx] : null;
-        curIdx = nextIdx;
-        render(animMode, undoneMove);
-      }}
-
-      document.getElementById("btnFirst").onclick = () => goTo(0, "none");
-      document.getElementById("btnPrev").onclick = () => goTo(curIdx - 1, "backward");
-      document.getElementById("btnNext").onclick = () => goTo(curIdx + 1, "forward");
-      document.getElementById("btnLast").onclick = () => goTo(MOVES.length - 1, "none");
-      slider.oninput = (e) => goTo(parseInt(e.target.value, 10), "none");
-      document.getElementById("chkFlip").onchange = (e) => {{
-        flipped = e.target.checked;
-        updateJumpButtons();
-        render("none", null);
-      }};
-      window.addEventListener("keydown", (e) => {{
-        if (e.key === "ArrowLeft") {{ e.preventDefault(); goTo(curIdx - 1, "backward"); }}
-        if (e.key === "ArrowRight") {{ e.preventDefault(); goTo(curIdx + 1, "forward"); }}
-      }});
-
-      render("none", null);
-    </script>
-    </body>
-    </html>
-    """
-    components.html(html, height=board_size + 128, scrolling=False)
+    html = (
+        _VIEWER_HTML_TEMPLATE
+        .replace("__BOARD_SIZE__", str(board_size))
+        .replace("__PIECES_JSON__", pieces_json)
+        .replace("__MOVES_JSON__", moves_json)
+        .replace("__PLAYERS_JSON__", players_json)
+        .replace("__CHECKED_ATTR__", checked_attr)
+        .replace("__FLIPPED_JS__", flipped_js)
+    )
+    components.html(html, height=board_size + 148, scrolling=False)
