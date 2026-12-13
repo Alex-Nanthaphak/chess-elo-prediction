@@ -17,6 +17,15 @@ RES_MAP = {"1-0": (1.0, 0.0), "0-1": (0.0, 1.0), "1/2-1/2": (0.5, 0.5)}
 KEY_STD_COLS = ["acpl", "acpl_opening", "accuracy_pct", "blunder_rate", "total_plies", "avg_time_per_move"]
 TERM_CATEGORIES = ["Nulle", "Abandon", "Temps écoulé", "Échec et mat"]
 
+NON_PAWN_PIECES = (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+
+def count_non_pawn_material(board: chess.Board) -> int:
+    return sum(
+        len(board.pieces(pt, c)) * PIECE_VALUES[pt]
+        for c in (chess.WHITE, chess.BLACK)
+        for pt in NON_PAWN_PIECES
+    )
+
 
 def mean_nan(values) -> float:
     return float(np.mean(values)) if values else np.nan
@@ -157,12 +166,12 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             s["win"].append(win_loss)
             move_accs_all.append((turn, win_loss_to_accuracy(win_loss)))
 
-            if ply <= 20:
-                s["open"].append(cpl)
-            elif ply <= 60:
-                s["mid"].append(cpl)
-            else:
+            if count_non_pawn_material(board) <= 26:
                 s["end"].append(cpl)
+            elif ply <= 20:
+                s["open"].append(cpl)
+            else:
+                s["mid"].append(cpl)
 
             if cpl >= 200:
                 s["blunders"] += 1

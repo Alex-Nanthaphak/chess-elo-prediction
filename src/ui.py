@@ -302,13 +302,13 @@ def render_profile_card_99(row_sel: pd.Series) -> None:
             "Milieu de jeu",
             _exp_score(row_sel.get("acpl_middlegame_mean"), k=0.010),
             "Non atteinte",
-            "Qualité des coups du 11e au 30e coup (basée sur l'ACPL).",
+            "Qualité des coups à partir du 11e coup jusqu'à la finale (basée sur l'ACPL).",
         ),
         (
             "Finale",
             _exp_score(row_sel.get("acpl_endgame_mean"), k=0.009),
             "Non atteinte",
-            "Qualité des coups à partir du 31e coup (basée sur l'ACPL).",
+            "Qualité des coups avec peu de matériel restant (basée sur l'ACPL).",
         ),
         (
             "Solidité",
@@ -437,8 +437,8 @@ def plot_quality_charts(row_sel: pd.Series) -> tuple[bytes, bytes]:
 
     phases = [
         ("Ouverture\n(coups 1-10)", row_sel["acpl_opening_mean"], "#4D8CC4"),
-        ("Milieu de jeu\n(coups 11-30)", row_sel["acpl_middlegame_mean"], "#4D8CC4"),
-        ("Finale\n(coups 31+)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
+        ("Milieu de jeu\n(coups 11+)", row_sel["acpl_middlegame_mean"], "#4D8CC4"),
+        ("Finale\n(matériel réduit)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
     ]
     labels = [p[0] for p in phases]
     vals = [p[1] if pd.notna(p[1]) else 0.0 for p in phases]
