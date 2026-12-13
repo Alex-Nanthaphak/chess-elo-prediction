@@ -579,7 +579,7 @@ if has_results:
             if moves:
                 render_sliding_board_viewer(
                     moves,
-                    board_size=420,
+                    board_size=500,
                     default_flip=default_flip,
                     players_meta=players_meta,
                 )
