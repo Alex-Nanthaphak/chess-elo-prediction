@@ -14,7 +14,7 @@ PIECE_VALUES = {
     chess.QUEEN: 9,
 }
 RES_MAP = {"1-0": (1.0, 0.0), "0-1": (0.0, 1.0), "1/2-1/2": (0.5, 0.5)}
-KEY_STD_COLS = ["acpl", "acpl_opening", "accuracy_pct", "blunder_rate", "total_plies", "avg_time_per_move"]
+KEY_STD_COLS = ["acpl", "acpl_opening", "accuracy_pct"]
 TERM_CATEGORIES = ["Nulle", "Abandon", "Temps écoulé", "Échec et mat"]
 
 NON_PAWN_PIECES = (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
@@ -127,12 +127,11 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
     for c in (chess.WHITE, chess.BLACK):
         stats[c] = {
             "cpls": [], "open": [], "mid": [], "end": [],
-            "win": [], "accs": [], "evals": [], "times": [], "open_t": [],
+            "win": [], "evals": [], "times": [], "open_t": [],
             "blunders": 0, "mistakes": 0, "inacc": 0, "trouble": 0,
-            "did_castle": 0, "castle_ply": np.nan, "last_clk": float(base_t),
+            "did_castle": 0, "last_clk": float(base_t),
         }
 
-    # Initialisation avant la boucle (remplace la clé "accs" dans stats[c])
     prev_eval = 20.0
     prev_win_w = cp_to_win_pct(prev_eval)
     win_pcts_white = [prev_win_w]
@@ -148,7 +147,6 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
 
         if board.is_castling(move):
             s["did_castle"] = 1
-            s["castle_ply"] = ply
         board.push(move)
 
         ev = node.eval()
@@ -229,7 +227,6 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "total_plies": ply,
             "mat_end_diff": mat[c] - mat[not c],
             "did_castle": s["did_castle"],
-            "castle_ply": s["castle_ply"],
             "acpl": mean_nan(s["cpls"]),
             "acpl_opening": mean_nan(s["open"]),
             "acpl_middlegame": mean_nan(s["mid"]),
@@ -254,7 +251,7 @@ def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = Tru
     """Agrège les statistiques de plusieurs parties par profil (player_name, time_category)."""
     num_cols = [
         "base_time", "increment", "result_score", "total_plies", "mat_end_diff",
-        "did_castle", "castle_ply", "acpl", "acpl_opening", "acpl_middlegame",
+        "did_castle", "acpl", "acpl_opening", "acpl_middlegame",
         "acpl_endgame", "cpl_std", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
         "mistake_rate", "inaccuracy_rate", "eval_volatility", "avg_time_per_move",
         "std_time_per_move", "opening_time_avg", "time_trouble_rate", "final_clock_ratio",
@@ -281,7 +278,6 @@ def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = Tru
 
     agg_df["n_games"] = grp.size()
     agg_df["top_eco_code"] = grp["eco_code"].agg(lambda s: s.mode().iloc[0] if not s.mode().empty else "Unknown")
-    agg_df["eco_diversity"] = grp["eco_code"].nunique() / agg_df["n_games"]
 
     if include_target and "target_elo" in df_games.columns:
         agg_df["target_elo"] = grp["target_elo"].mean()

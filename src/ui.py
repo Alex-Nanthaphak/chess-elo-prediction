@@ -41,27 +41,21 @@ SHAP_CONFIG = {
     "acpl_endgame_mean":      ("ACPL en finale", "{:.1f}"),
     "cpl_std_mean":           ("Écart-type CPL / partie", "{:.1f}"),
     "avg_win_pct_loss_mean":  ("Perte chances de gain", "{:.1f} %"),
-    "blunder_punish_rate_mean": ("Punition des gaffes adverses", "{:.1%}"),
     "blunder_rate_mean":      ("Taux de gaffes", "{:.1%}"),
-    "blunder_rate_std":       ("Variabilité taux de gaffes", "pts_pct"),
     "mistake_rate_mean":      ("Taux d'erreurs", "{:.1%}"),
     "inaccuracy_rate_mean":   ("Taux d'imprécisions", "{:.1%}"),
     "eval_volatility_mean":   ("Volatilité de la position", "{:.0f} cp"),
     "result_score_mean":      ("Score moyen", "{:.2f}"),
     "mat_end_diff_mean":      ("Écart matériel final", "{:+.1f}"),
     "did_castle_mean":        ("Taux de roque", "{:.0%}"),
-    "castle_ply_mean":        ("Coup moyen du roque", "moves"),
     "total_plies_mean":       ("Coups moyens / partie", "moves"),
-    "total_plies_std":        ("Variabilité nombres de coups", "moves"),
     "base_time_mean":         ("Temps initial", "{:.0f} s"),
     "increment_mean":         ("Incrément par coup", "{:.0f} s"),
     "avg_time_per_move_mean": ("Temps moyen par coup", "{:.1f} s"),
-    "avg_time_per_move_std":  ("Variabilité temps par coup", "{:.1f} s"),
     "std_time_per_move_mean": ("Variabilité temps intra-partie", "{:.1f} s"),
     "opening_time_avg_mean":  ("Temps moyen en ouverture", "{:.1f} s"),
     "time_trouble_rate_mean": ("Coups en manque de temps", "{:.1%}"),
     "final_clock_ratio_mean": ("Temps restant final", "{:.1%}"),
-    "eco_diversity":          ("Diversité des ouvertures", "{:.0%}"),
     "top_eco_code":           ("Ouverture favorite", "~{:.0f} Elo"),
     "term_rate_Abandon":      ("Fins par abandon", "{:.1%}"),
     "term_rate_Échec et mat": ("Fins par échec et mat", "{:.1%}"),
@@ -476,8 +470,6 @@ def plot_quality_charts(row_sel: pd.Series) -> tuple[bytes, bytes]:
 def format_shap_value(fmt: str, val: float) -> str:
     if fmt == "bool":
         return "Oui" if val >= 0.5 else "Non"
-    if fmt == "pts_pct":
-        return f"{val * 100:.1f} pts"
     # Les demi-coups du modèle sont convertis en coups complets à l'affichage
     if fmt == "moves":
         return f"{val / 2:.1f}"
