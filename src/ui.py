@@ -642,7 +642,10 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
             curr_mate = 0
         elif ev is not None:
             curr_mate = ev.white().mate()
-            curr_eval = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
+            if curr_mate is not None and curr_mate != 0:
+                curr_eval = 1000.0 if curr_mate > 0 else -1000.0
+            else:
+                curr_eval = float(np.clip(ev.white().score(mate_score=1000), -5000, 5000))
         else:
             curr_mate = None
             curr_eval = prev_eval
@@ -699,7 +702,7 @@ def classify_move(cpl: float, is_best: bool) -> tuple[str, str, str, str]:
         return "Erreur", f"-{cpl:.0f} cp", "#E67E22", "flèche orange"
     if cpl >= 50:
         return "Imprécision", f"-{cpl:.0f} cp", "#E6B800", "flèche jaune"
-    if is_best or cpl == 0:
+    if is_best:
         return "Meilleur coup joué", "", "#81B64C", "flèche verte"
     return "Bon coup", "", "#4D8CC4", "flèche bleue"
 
@@ -751,11 +754,96 @@ def prepare_interactive_moves(
                     best_uci = pv[0].uci()
                     best_san = board.san(pv[0])
 
+            engine_agrees_best = bool(best_uci and best_uci == m["uci"])
+            blunders_into_mate = (
+                m["mate_after"] is not None
+                and m["mate_after"] != 0
+                and m["mate_before"] is None
+                and (
+                    (m["turn"] == chess.WHITE and m["mate_after"] < 0)
+                    or (m["turn"] == chess.BLACK and m["mate_after"] > 0)
+                )
+            )
+            if engine_agrees_best and m["cpl"] < 120 and not blunders_into_mate:
+                m["cpl"] = 0.0
+            engine_agrees_best = bool(best_uci and best_uci == m["uci"])
+            mate_before_against = (
+                m["mate_before"] is not None
+                and m["mate_before"] != 0
+                and (
+                    (m["turn"] == chess.WHITE and m["mate_before"] < 0)
+                    or (m["turn"] == chess.BLACK and m["mate_before"] > 0)
+                )
+            )
+            blunders_into_mate = (
+                m["mate_after"] is not None
+                and m["mate_after"] != 0
+                and not mate_before_against
+                and (
+                    (m["turn"] == chess.WHITE and m["mate_after"] < 0)
+                    or (m["turn"] == chess.BLACK and m["mate_after"] > 0)
+                )
+            )
+
+            if engine_agrees_best and not blunders_into_mate:
+                m["cpl"] = 0.0
+
             if m["cpl"] >= 50 and best_uci == m["uci"]:
                 best_uci, best_san = None, None
 
-            is_best = (m["cpl"] < 50) and (best_uci == m["uci"])
+            is_best = (m["cpl"] < 50) and (
+                best_uci == m["uci"]
+                or (best_uci is None and m["cpl"] == 0 and not blunders_into_mate)
+            )
             label, detail, color, arrow_name = classify_move(m["cpl"], is_best)
+
+            if blunders_into_mate and not engine_agrees_best:
+                m["cpl"] = max(m["cpl"], 200.0)
+                label, detail, color, arrow_name = "Gaffe", "Mat concédé", "#C0392B", "flèche rouge"
+                is_best = False
+
+            dots = "." if m["side_lbl"] == "Blancs" else "..."
+
+            if label == "Meilleur coup joué":
+                is_best = True
+                best_uci = m["uci"]
+                best_san = m["san"]
+            engine_agrees_best = bool(best_uci and best_uci == m["uci"])
+            mate_before_against = (
+                m["mate_before"] is not None
+                and m["mate_before"] != 0
+                and (
+                    (m["turn"] == chess.WHITE and m["mate_before"] < 0)
+                    or (m["turn"] == chess.BLACK and m["mate_before"] > 0)
+                )
+            )
+            blunders_into_mate = (
+                m["mate_after"] is not None
+                and m["mate_after"] != 0
+                and not mate_before_against
+                and (
+                    (m["turn"] == chess.WHITE and m["mate_after"] < 0)
+                    or (m["turn"] == chess.BLACK and m["mate_after"] > 0)
+                )
+            )
+
+            if engine_agrees_best and not blunders_into_mate:
+                m["cpl"] = 0.0
+
+            if m["cpl"] >= 50 and best_uci == m["uci"]:
+                best_uci, best_san = None, None
+
+            is_best = (m["cpl"] < 50) and (
+                best_uci == m["uci"]
+                or (best_uci is None and m["cpl"] == 0 and not blunders_into_mate)
+            )
+            label, detail, color, arrow_name = classify_move(m["cpl"], is_best)
+
+            if blunders_into_mate and not engine_agrees_best:
+                m["cpl"] = max(m["cpl"], 200.0)
+                label, detail, color, arrow_name = "Gaffe", "Mat concédé", "#C0392B", "flèche rouge"
+                is_best = False
+
             dots = "." if m["side_lbl"] == "Blancs" else "..."
 
             if label == "Meilleur coup joué":
@@ -1297,7 +1385,7 @@ _VIEWER_HTML_TEMPLATE = r"""
     if (cpl >= 200) return ["Gaffe", `-${Math.round(cpl)} cp`, "#C0392B", "flèche rouge"];
     if (cpl >= 100) return ["Erreur", `-${Math.round(cpl)} cp`, "#E67E22", "flèche orange"];
     if (cpl >= 50) return ["Imprécision", `-${Math.round(cpl)} cp`, "#E6B800", "flèche jaune"];
-    if (isBest || cpl === 0) return ["Meilleur coup joué", "", "#81B64C", "flèche verte"];
+    if (isBest) return ["Meilleur coup joué", "", "#81B64C", "flèche verte"];
     return ["Bon coup", "", "#4D8CC4", "flèche bleue"];
   }
 
@@ -1329,7 +1417,19 @@ _VIEWER_HTML_TEMPLATE = r"""
 
     const sign = node.side_lbl === "Blancs" ? 1.0 : -1.0;
     const cpl = node.checkmate_side ? 0.0 : Math.max(0.0, sign * (node.eval_before - node.eval_after));
-    const adjustedCpl = (node.played_mainline_best && cpl < 120) ? 0.0 : cpl;
+    const engineAgreesBest = Boolean(node.sf_best_uci && node.sf_best_uci === node.uci);
+    const mateBeforeAgainst = Boolean(
+      node.mate_before !== null && node.mate_before !== undefined && node.mate_before !== 0 &&
+      (node.side_lbl === "Blancs" ? node.mate_before < 0 : node.mate_before > 0)
+    );
+    const blundersIntoMate = Boolean(
+      node.mate_after !== null && node.mate_after !== undefined && node.mate_after !== 0 &&
+      !mateBeforeAgainst &&
+      (node.side_lbl === "Blancs" ? node.mate_after < 0 : node.mate_after > 0)
+    );
+    const adjustedCpl = ((node.played_mainline_best || engineAgreesBest) && !blundersIntoMate)
+      ? 0.0
+      : cpl;
 
     let effBestUci = node.orig_best_uci;
     let effBestSan = node.orig_best_san;
@@ -1338,8 +1438,19 @@ _VIEWER_HTML_TEMPLATE = r"""
       effBestSan = effBestUci ? node.sf_best_san : null;
     }
 
-    let isBest = (adjustedCpl < 50) && (effBestUci === node.uci);
-    const [label, detail, color, arrowName] = classifyMove(adjustedCpl, isBest);
+    let isBest = (adjustedCpl < 50) && (
+      effBestUci === node.uci || (!effBestUci && adjustedCpl === 0 && !blundersIntoMate)
+    );
+    let [label, detail, color, arrowName] = classifyMove(adjustedCpl, isBest);
+
+    if (blundersIntoMate && !engineAgreesBest) {
+      label = "Gaffe";
+      detail = "Mat concédé";
+      color = "#C0392B";
+      arrowName = "flèche rouge";
+      isBest = false;
+    }
+
     if (label === "Meilleur coup joué") {
       isBest = true;
       effBestUci = node.uci;
@@ -1499,7 +1610,7 @@ _VIEWER_HTML_TEMPLATE = r"""
               whiteCp = whiteMate > 0 ? 1000 : -1000;
               whitePct = whiteMate > 0 ? 100.0 : 0.0;
             } else {
-              whiteCp = Math.max(-1000, Math.min(1000, rawVal * mult));
+              whiteCp = Math.max(-5000, Math.min(5000, rawVal * mult));
               whitePct = Math.max(5.0, Math.min(95.0, cpToWinPct(whiteCp)));
             }
 
@@ -2040,7 +2151,7 @@ _VIEWER_HTML_TEMPLATE = r"""
       runSearch(
         jobId,
         node.fen_after,
-        14,
+        13,
         (res) => {
           node.eval_after = res.whiteCp;
           node.mate_after = res.whiteMate;
@@ -2074,7 +2185,7 @@ _VIEWER_HTML_TEMPLATE = r"""
         runSearch(
           jobId,
           node.fen_before,
-          12,
+          14,
           (res) => {
             node.eval_before = res.whiteCp;
             node.mate_before = res.whiteMate;
@@ -2133,7 +2244,7 @@ _VIEWER_HTML_TEMPLATE = r"""
         const undone = branch.moves[branchIdx];
         branchIdx -= 1;
         render("backward", undone);
-        if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+        if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
           triggerBranchEval(branch.moves[branchIdx]);
         }
       } else {
@@ -2151,7 +2262,7 @@ _VIEWER_HTML_TEMPLATE = r"""
       if (branchIdx < branch.moves.length - 1) {
         branchIdx += 1;
         render("forward", null);
-        if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+        if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
           triggerBranchEval(branch.moves[branchIdx]);
         }
       }
@@ -2170,7 +2281,7 @@ _VIEWER_HTML_TEMPLATE = r"""
     if (branch) {
       branchIdx = branch.moves.length - 1;
       render("none", null);
-      if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+      if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
         triggerBranchEval(branch.moves[branchIdx]);
       }
       return;
@@ -2215,7 +2326,7 @@ _VIEWER_HTML_TEMPLATE = r"""
     if (branch && branchIdx + 1 < branch.moves.length && branch.moves[branchIdx + 1].uci === uci) {
       branchIdx += 1;
       render(fromDrag ? "none" : "forward", null);
-      if (branch.moves[branchIdx].depth < 14 && !branch.moves[branchIdx].outcome) {
+      if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
         triggerBranchEval(branch.moves[branchIdx]);
       }
       return;
@@ -2307,8 +2418,8 @@ _VIEWER_HTML_TEMPLATE = r"""
       depth: 0,
       needs_before_sync: isFromMainline,
       played_mainline_best: playedMainlineBest,
-      sf_best_uci: null,
-      sf_best_san: null,
+      sf_best_uci: isFromMainline ? null : origBestUci,
+      sf_best_san: isFromMainline ? null : origBestSan,
     };
 
     recomputeBranchClassification(newNode);
