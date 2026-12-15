@@ -250,7 +250,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
 def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = True) -> pd.DataFrame:
     """Agrège les statistiques de plusieurs parties par profil (player_name, time_category)."""
     num_cols = [
-        "base_time", "increment", "result_score", "total_plies", "mat_end_diff",
+        "base_time", "increment", "total_plies", "mat_end_diff",
         "did_castle", "acpl", "acpl_opening", "acpl_middlegame",
         "acpl_endgame", "cpl_std", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
         "mistake_rate", "inaccuracy_rate", "eval_volatility", "avg_time_per_move",

@@ -45,7 +45,6 @@ SHAP_CONFIG = {
     "mistake_rate_mean":      ("Taux d'erreurs", "{:.1%}"),
     "inaccuracy_rate_mean":   ("Taux d'imprécisions", "{:.1%}"),
     "eval_volatility_mean":   ("Volatilité de la position", "{:.0f} cp"),
-    "result_score_mean":      ("Score moyen", "{:.2f}"),
     "mat_end_diff_mean":      ("Écart matériel final", "{:+.1f}"),
     "did_castle_mean":        ("Taux de roque", "{:.0%}"),
     "total_plies_mean":       ("Coups moyens / partie", "moves"),
@@ -54,7 +53,7 @@ SHAP_CONFIG = {
     "avg_time_per_move_mean": ("Temps moyen par coup", "{:.1f} s"),
     "std_time_per_move_mean": ("Variabilité temps intra-partie", "{:.1f} s"),
     "opening_time_avg_mean":  ("Temps moyen en ouverture", "{:.1f} s"),
-    "time_trouble_rate_mean": ("Coups en manque de temps", "{:.1%}"),
+    "time_trouble_rate_mean": ("Coups avec peu de temps restant", "{:.1%}"),
     "final_clock_ratio_mean": ("Temps restant final", "{:.1%}"),
     "top_eco_code":           ("Ouverture favorite", "~{:.0f} Elo"),
     "term_rate_Abandon":      ("Fins par abandon", "{:.1%}"),
@@ -302,13 +301,13 @@ def render_profile_card_99(row_sel: pd.Series) -> None:
             "Finale",
             _exp_score(row_sel.get("acpl_endgame_mean"), k=0.009),
             "Non atteinte",
-            "Qualité des coups avec peu de matériel restant (basée sur l'ACPL).",
+            "Qualité des coups avec peu de pièces restantes (basée sur l'ACPL).",
         ),
         (
             "Solidité",
             compute_solidity_score(row_sel),
             "Indisponible",
-            "Capacité à éviter les imprécisions, erreurs et surtout les gaffes.",
+            "Capacité à éviter les imprécisions, les erreurs et surtout les gaffes.",
         ),
         (
             "Régularité",
@@ -320,7 +319,7 @@ def render_profile_card_99(row_sel: pd.Series) -> None:
             "Gestion du temps",
             compute_time_management_score(row_sel),
             "Sans pendules",
-            "Équilibre entre rythme de jeu, précision et coups en manque de temps.",
+            "Équilibre entre rythme de jeu, précision et coups avec peu de temps restant.",
         ),
     ]
 
@@ -432,7 +431,7 @@ def plot_quality_charts(row_sel: pd.Series) -> tuple[bytes, bytes]:
     phases = [
         ("Ouverture\n(coups 1-10)", row_sel["acpl_opening_mean"], "#4D8CC4"),
         ("Milieu de jeu\n(coups 11+)", row_sel["acpl_middlegame_mean"], "#4D8CC4"),
-        ("Finale\n(matériel réduit)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
+        ("Finale\n(peu de pièces restantes)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
     ]
     labels = [p[0] for p in phases]
     vals = [p[1] if pd.notna(p[1]) else 0.0 for p in phases]

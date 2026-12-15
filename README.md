@@ -61,13 +61,13 @@ Le pipeline intègre directement l'encodage catégoriel (*One-Hot Encoding* pour
 
 | Modèle | MAE (Elo) | RMSE (Elo) | R² |
 | :--- | :---: | :---: | :---: |
-| **CatBoost** | **158.1** | **202.1** | **0.791** |
-| LightGBM | 162.7 | 207.7 | 0.779 |
-| XGBoost | 164.9 | 210.1 | 0.774 |
-| Ridge | 212.7 | 270.4 | 0.626 |
+| **CatBoost** | **157.8** | **201.8** | **0.792** |
+| LightGBM | 163.2 | 208.6 | 0.777 |
+| XGBoost | 164.8 | 209.6 | 0.775 |
+| Ridge | 212.6 | 270.4 | 0.626 |
 | Baseline (moyenne) | 361.3 | 442.4 | -0.001 |
 
-Les modèles de gradient boosting surpassent nettement la régression Ridge, ce qui suggère des relations non linéaires entre les caractéristiques du jeu et le classement Elo. **CatBoost** obtient les meilleurs résultats sur l'ensemble des métriques. L'optimisation bayésienne avec **Optuna** affine ensuite ses hyperparamètres et porte la MAE en validation croisée à **157.9 Elo**.
+Les modèles de gradient boosting surpassent nettement la régression Ridge, ce qui suggère des relations non linéaires entre les caractéristiques du jeu et le classement Elo. **CatBoost** obtient les meilleurs résultats sur l'ensemble des métriques. L'optimisation bayésienne avec **Optuna** affine ensuite ses hyperparamètres et porte la MAE en validation croisée à **157.7 Elo**.
 
 ---
 
@@ -77,10 +77,10 @@ Le modèle optimisé est ré-entraîné sur l'ensemble des données d'entraînem
 
 | Modèle | MAE (Elo) | RMSE (Elo) | R² |
 | :--- | :---: | :---: | :---: |
-| **CatBoost (optimisé)** | **151.1** | **190.3** | **0.814** |
+| **CatBoost (optimisé)** | **151.6** | **191.1** | **0.812** |
 | Baseline (moyenne) | 360.9 | 441.0 | 0.000 |
 
-Le modèle réduit la MAE de **58 %** par rapport à la baseline et explique **81.4 %** de la variance du classement Elo. La MAE obtenue sur le jeu de test (151.1 Elo) reste inférieure à celle de la validation croisée (157.9 Elo), ce qui témoigne d'une bonne capacité de généralisation et du gain apporté par le ré-entraînement sur l'ensemble du jeu d'entraînement.
+Le modèle réduit la MAE de **58 %** par rapport à la baseline et explique **81.4 %** de la variance du classement Elo. La MAE obtenue sur le jeu de test (151.6 Elo) reste inférieure à celle de la validation croisée (157.8 Elo), ce qui témoigne d'une bonne capacité de généralisation et du gain apporté par le ré-entraînement sur l'ensemble du jeu d'entraînement.
 
 ---
 
@@ -90,25 +90,25 @@ Le modèle réduit la MAE de **58 %** par rapport à la baseline et explique **8
 
 | Cadence | Profils | MAE (Elo) |
 | :--- | :---: | :---: |
-| Bullet | 515 | 166.0 |
-| Blitz | 491 | 150.0 |
-| Rapide | 515 | 143.2 |
-| Classique | 84 | 114.3 |
+| Bullet | 515 | 168.1 |
+| Blitz | 491 | 151.0 |
+| Rapide | 515 | 141.9 |
+| Classique | 84 | 114.1 |
 
-La MAE diminue à mesure que la cadence s'allonge, passant de 166.0 Elo en Bullet à 114.3 Elo en Classique. Dans les cadences courtes, la pression liée au temps accroît la variabilité des décisions et des performances d'une partie à l'autre. À l'inverse, les formats plus longs permettent davantage de réflexion, ce qui stabilise la qualité des coups et reflète plus fidèlement le niveau du joueur.
+La MAE diminue à mesure que la cadence s'allonge, passant de 168.1 Elo en Bullet à 114.1 Elo en Classique. Dans les cadences courtes, la pression liée au temps accroît la variabilité des décisions et des performances d'une partie à l'autre. À l'inverse, les formats plus longs permettent davantage de réflexion, ce qui stabilise la qualité des coups et reflète plus fidèlement le niveau du joueur.
 
 #### Par tranche d'Elo (jeu de test)
 
 | Tranche d'Elo | Profils | MAE (Elo) |
 | :--- | :---: | :---: |
-| < 1000 | 73 | 169.0 |
-| 1000 – 1200 | 135 | 164.8 |
-| 1200 – 1400 | 171 | 167.1 |
-| 1400 – 1600 | 226 | 140.0 |
-| 1600 – 1800 | 280 | 145.0 |
-| 1800 – 2000 | 249 | 141.6 |
-| 2000 – 2200 | 216 | 152.4 |
-| 2200+ | 255 | 152.4 |
+| < 1000 | 73 | 172.4 |
+| 1000 – 1200 | 135 | 165.8 |
+| 1200 – 1400 | 171 | 163.9 |
+| 1400 – 1600 | 226 | 140.8 |
+| 1600 – 1800 | 280 | 142.7 |
+| 1800 – 2000 | 249 | 141.3 |
+| 2000 – 2200 | 216 | 153.0 |
+| 2200+ | 255 | 158.3 |
 
 Les meilleures performances sont obtenues sur les tranches intermédiaires, entre 1400 et 2000 Elo, avec une MAE d'environ 140 Elo. Les erreurs sont plus importantes en dessous de 1400 Elo, particulièrement sous les 1000 Elo, en raison d'une forte irrégularité d'une partie à l'autre (gaffes fréquentes) et d'un effectif plus restreint. Au-delà de 2000 Elo, les écarts de niveau reposent sur des nuances positionnelles et stratégiques, plus difficiles à discriminer via des statistiques agrégées.
 
