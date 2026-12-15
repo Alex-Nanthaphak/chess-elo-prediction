@@ -7,6 +7,7 @@ import {
   createStockfishWorker,
   sendToStreamlit,
   setFrameHeight,
+  playSound,
 } from "./common.js";
 
 const BOT_LEVELS = {
@@ -40,6 +41,8 @@ let whiteClk = 600;
 let blackClk = 600;
 let clockTimer = null;
 let lastTick = 0;
+let lowTimePlayedWhite = false;
+let lowTimePlayedBlack = false;
 
 let history = [];
 let gameOver = false;
@@ -267,18 +270,26 @@ function startClockIfNeeded() {
     lastTick = now;
 
     if (chess.turn() === "w") {
-      whiteClk = Math.max(0, whiteClk - dt);
-      if (whiteClk <= 0) {
-        endGame("0-1", "Time forfeit", "Temps écoulé · Victoire des Noirs");
-        return;
-      }
-    } else {
-      blackClk = Math.max(0, blackClk - dt);
-      if (blackClk <= 0) {
-        endGame("1-0", "Time forfeit", "Temps écoulé · Victoire des Blancs");
-        return;
-      }
+    whiteClk = Math.max(0, whiteClk - dt);
+    if (!lowTimePlayedWhite && whiteClk > 0 && whiteClk < 10 && (mode !== "bot" || humanColor === "w")) {
+      lowTimePlayedWhite = true;
+      playSound("lowtime");
     }
+    if (whiteClk <= 0) {
+      endGame("0-1", "Time forfeit", "Temps écoulé · Victoire des Noirs");
+      return;
+    }
+  } else {
+    blackClk = Math.max(0, blackClk - dt);
+    if (!lowTimePlayedBlack && blackClk > 0 && blackClk < 10 && (mode !== "bot" || humanColor === "b")) {
+      lowTimePlayedBlack = true;
+      playSound("lowtime");
+    }
+    if (blackClk <= 0) {
+      endGame("1-0", "Time forfeit", "Temps écoulé · Victoire des Blancs");
+      return;
+    }
+  }
     updateBarsOnly();
   }, 100);
 }
@@ -430,6 +441,8 @@ function startNewGame() {
   botResignOffered = false;
   botDownStreak = 0;
   pendingBotMove = null;
+  lowTimePlayedWhite = false;
+  lowTimePlayedBlack = false;
   document.getElementById("resignOffer").classList.add("hidden");
   document.getElementById("botConfigRow").classList.toggle("hidden", mode !== "bot");
   parseCadenceSetting();
@@ -460,6 +473,16 @@ function endGame(res, term, reason) {
   endReason = reason;
   render("none");
   syncHeight();
+  setTimeout(() => {
+    if (res === "1/2-1/2") {
+      playSound("draw");
+    } else if (mode === "bot") {
+      const humanWon = (res === "1-0" && humanColor === "w") || (res === "0-1" && humanColor === "b");
+      playSound(humanWon ? "victory" : "defeat");
+    } else {
+      playSound("victory");
+    }
+  }, 120);
 }
 
 function checkGameEnd(lastColor) {
@@ -503,6 +526,8 @@ function executeMove(fromSq, toSq, promotion, fromDrag) {
     prevBlackClk,
   });
 
+  playSound(mv.captured ? "capture" : "move");
+
   if (!checkGameEnd(mv.color)) {
     startClockIfNeeded();
     render(fromDrag ? "none" : "forward");
@@ -539,7 +564,10 @@ function undoMove() {
   if (lastPopped && hasClock) {
     whiteClk = lastPopped.prevWhiteClk;
     blackClk = lastPopped.prevBlackClk;
+    if (whiteClk >= 10) lowTimePlayedWhite = false;
+    if (blackClk >= 10) lowTimePlayedBlack = false;
   }
+  playSound("move");
 
   gameOver = false;
   resultStr = "*";
@@ -628,7 +656,10 @@ export function mountPlay(args, chessCtor) {
       else updateBarsOnly();
     };
     document.getElementById("selSide").onchange = startNewGame;
-    document.getElementById("btnNew").onclick = startNewGame;
+    document.getElementById("btnNew").onclick = () => {
+      startNewGame();
+      playSound("genericnotify");
+    };
     document.getElementById("btnUndo").onclick = undoMove;
     document.getElementById("btnResign").onclick = resignGame;
 

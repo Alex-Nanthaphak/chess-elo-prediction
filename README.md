@@ -148,7 +148,7 @@ L'application s'appuie sur deux services découplés, conteneurisés avec **Dock
 
 ### Fonctionnalités de l'interface Streamlit
 
-L'interface propose plusieurs façons de fournir des parties : recherche par pseudo sur **Lichess** ou **Chess.com** (jusqu'aux 20 dernières parties), import de fichiers `.pgn` / `.txt`, collage de texte PGN brut, test sur des exemples intégrés, ou **partie jouée en direct** sur l'échiquier intégré (contre l'ordinateur sur 9 niveaux ou contre soi-même avec cadence et pendule configurables). Le temps d'analyse par coup accordé à Stockfish est réglable depuis la barre latérale.
+L'interface propose plusieurs façons de fournir des parties : recherche par pseudo sur **Lichess** ou **Chess.com** (jusqu'aux 20 dernières parties), import de fichiers `.pgn` / `.txt`, collage de texte PGN brut, test sur des exemples intégrés, ou **partie jouée en direct** sur l'échiquier intégré (contre l'ordinateur sur 9 niveaux ou contre soi-même avec cadence et pendule configurables). Le temps d'analyse par coup accordé à Stockfish ainsi que les effets sonores sont réglables depuis la barre latérale.
 
 Les résultats sont organisés en quatre onglets :
 
@@ -162,7 +162,7 @@ Les résultats sont organisés en quatre onglets :
 ```text
 chess-elo-prediction/
 ├── .streamlit/             # Configuration Streamlit
-├── assets/                 # CSS, logo et PGN d'exemple
+├── assets/                 # CSS, logo, sons et PGN d'exemple
 ├── models/                 # Pipeline CatBoost entraîné (.joblib)
 ├── notebooks/              # Analyse exploratoire et graphiques
 ├── src/

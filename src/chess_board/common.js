@@ -519,3 +519,44 @@ export function createStockfishWorker({ onReady, onLine, onFail }) {
     hasFailed: () => failed,
   };
 }
+
+
+let SOUNDS = {};
+let soundEnabled = false;
+
+export function setSounds(soundsMap) {
+  if (soundsMap) SOUNDS = soundsMap;
+}
+
+export function setSoundEnabled(enabled) {
+  soundEnabled = Boolean(enabled);
+}
+
+export function playSound(kind) {
+  if (!soundEnabled || !SOUNDS) return;
+  const fallback = {
+    capture: "move",
+    victory: "genericnotify",
+    defeat: "genericnotify",
+    draw: "genericnotify",
+    lowtime: "genericnotify",
+    genericnotify: "move",
+  };
+  const uri = SOUNDS[kind] || SOUNDS[fallback[kind]];
+  if (!uri) return;
+  try {
+    const audio = new Audio(uri);
+    audio.volume = 0.7;
+    audio.play().catch(() => {});
+  } catch (_) {}
+}
+
+export function playMoveSound(moveObj) {
+  if (!moveObj || moveObj.is_start) return;
+  const san = String(moveObj.san || "");
+  playSound(san.includes("x") ? "capture" : "move");
+  if (moveObj.outcome) {
+    const isDraw = /nulle|pat|matériel insuffisant/i.test(moveObj.outcome);
+    setTimeout(() => playSound(isDraw ? "draw" : "genericnotify"), 120);
+  }
+}

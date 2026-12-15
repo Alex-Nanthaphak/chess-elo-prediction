@@ -708,6 +708,17 @@ def _get_piece_svg_data_uris() -> dict[str, str]:
         for sym in "PNBRQKpnbrqk"
     }
 
+@st.cache_data
+def _get_sound_data_uris() -> dict[str, str]:
+    """Encode en base64 les fichiers .mp3 présents dans assets/sounds/."""
+    sounds_dir = Path(__file__).resolve().parent.parent / "assets" / "sounds"
+    if not sounds_dir.exists():
+        return {}
+    return {
+        p.stem.lower(): f"data:audio/mpeg;base64,{base64.b64encode(p.read_bytes()).decode('ascii')}"
+        for p in sounds_dir.glob("*.mp3")
+    }
+
 
 def prepare_interactive_moves(
     pgn_text: str,
@@ -831,6 +842,7 @@ def render_sliding_board_viewer(
     board_size: int = 420,
     default_flip: bool = False,
     players_meta: dict | None = None,
+    sound_enabled: bool = True,
     key: str = "analysis_board",
 ) -> None:
     """Affiche l'échiquier d'analyse interactif (barre d'évaluation, flèches et variantes Stockfish)."""
@@ -843,6 +855,8 @@ def render_sliding_board_viewer(
     _CHESS_BOARD_COMPONENT(
         mode="analysis",
         pieces=_get_piece_svg_data_uris(),
+        sounds=_get_sound_data_uris(),
+        sound_enabled=sound_enabled,
         moves=moves,
         players_meta=players_meta or {},
         default_flip=default_flip,
@@ -853,11 +867,17 @@ def render_sliding_board_viewer(
     )
 
 
-def render_play_board(board_size: int = 420, key: str = "play_board") -> dict | None:
+def render_play_board(
+    board_size: int = 420,
+    sound_enabled: bool = False,
+    key: str = "play_board",
+) -> dict | None:
     """Affiche l'échiquier de jeu interactif (vs Ordinateur ou 2 joueurs) et renvoie le PGN."""
     return _CHESS_BOARD_COMPONENT(
         mode="play",
         pieces=_get_piece_svg_data_uris(),
+        sounds=_get_sound_data_uris(),
+        sound_enabled=sound_enabled,
         board_size=board_size,
         key=key,
         default=None,

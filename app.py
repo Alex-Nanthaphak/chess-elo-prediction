@@ -137,6 +137,8 @@ with st.sidebar:
                 st.session_state["sf_path"] = sf_path.strip()
         sf_path = st.session_state.get("sf_path", sf_path)
 
+    sound_enabled = st.toggle("Effets sonores", value=False, key="sound_enabled")
+
     st.header("Lexique")
     st.caption(
         "**Précision** : score (0 à 100 %) évaluant la qualité globale des coups ([**formule Lichess**](https://lichess.org/page/accuracy)).  \n\n"
@@ -237,7 +239,11 @@ with st.expander(expander_label, expanded=not has_results):
             )
 
     with tab_play:
-        play_payload = render_play_board(board_size=500, key="live_play_board")
+        play_payload = render_play_board(
+            board_size=500,
+            sound_enabled=sound_enabled,
+            key="live_play_board",
+        )
         if (
             isinstance(play_payload, dict)
             and play_payload.get("pgn")
@@ -615,4 +621,5 @@ if has_results:
                     board_size=500,
                     default_flip=default_flip,
                     players_meta=players_meta,
+                    sound_enabled=sound_enabled,
                 )

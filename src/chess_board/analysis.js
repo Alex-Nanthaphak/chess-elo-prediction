@@ -7,6 +7,8 @@ import {
   bindBoardInteraction,
   createStockfishWorker,
   setFrameHeight,
+  playSound,
+  playMoveSound,
 } from "./common.js";
 
 let mounted = false;
@@ -593,10 +595,15 @@ function goTo(idx, animMode = "forward") {
     branch = null;
     branchIdx = -1;
   }
+  const prevIdx = curIdx;
   const nextIdx = Math.max(0, Math.min(MOVES.length - 1, idx));
   const undoneMove = (animMode === "backward" && curIdx === nextIdx + 1) ? MOVES[curIdx] : null;
   curIdx = nextIdx;
   render(animMode, undoneMove);
+  if (nextIdx !== prevIdx) {
+    if (animMode === "backward") playSound("move");
+    else playMoveSound(MOVES[nextIdx]);
+  }
 }
 
 function stepBack() {
@@ -606,11 +613,13 @@ function stepBack() {
       const undone = branch.moves[branchIdx];
       branchIdx -= 1;
       render("backward", undone);
+      playSound("move");
       if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
         triggerBranchEval(branch.moves[branchIdx]);
       }
     } else {
       exitBranch(true);
+      playSound("move");
     }
     return;
   }
@@ -623,6 +632,7 @@ function stepForward() {
     if (branchIdx < branch.moves.length - 1) {
       branchIdx += 1;
       render("forward", null);
+      playMoveSound(branch.moves[branchIdx]);
       if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
         triggerBranchEval(branch.moves[branchIdx]);
       }
@@ -677,6 +687,7 @@ function playUserMove(fromSq, toSq, promotion = undefined, fromDrag = false) {
   if (branch && branchIdx + 1 < branch.moves.length && branch.moves[branchIdx + 1].uci === uci) {
     branchIdx += 1;
     render(fromDrag ? "none" : "forward", null);
+    playMoveSound(branch.moves[branchIdx]);
     if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
       triggerBranchEval(branch.moves[branchIdx]);
     }
@@ -776,6 +787,7 @@ function playUserMove(fromSq, toSq, promotion = undefined, fromDrag = false) {
   branch.moves.push(newNode);
   branchIdx = branch.moves.length - 1;
   render(fromDrag ? "none" : "forward", null);
+  playMoveSound(newNode);
   triggerBranchEval(newNode);
 }
 
