@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="./common.css" />
+</head>
+<body>
+
+<!-- ==================== MODE ANALYSE ==================== -->
+<div class="layout hidden" tabindex="0" id="analysisRoot">
+  <div class="board-zone">
+    <div class="eval-bar" id="evalBar">
+      <div id="barTop"></div>
+      <div id="barBot"></div>
+      <span class="eval-score" id="evalScore"></span>
+    </div>
+    <div class="board-col">
+      <div class="player-bar" id="anPlayerTop"></div>
+      <div class="board" id="anBoard">
+        <div class="squares" id="anSquares"></div>
+        <div class="pieces" id="anPieces"></div>
+        <svg class="arrows" id="anArrows" viewBox="0 0 800 800"></svg>
+        <div class="promo-backdrop" id="anPromoBackdrop">
+          <div class="promo-menu" id="anPromoMenu"></div>
+        </div>
+      </div>
+      <div class="player-bar" id="anPlayerBot"></div>
+    </div>
+  </div>
+
+  <div class="ctrl" id="ctrlPanel">
+    <div>
+      <div class="slider-head">
+        <span>Navigation dans la partie</span>
+        <strong id="sliderLbl"></strong>
+      </div>
+      <input type="range" id="plySlider" min="0" max="0" value="0" />
+    </div>
+
+    <div class="row">
+      <button class="btn-nav" id="btnFirst" data-tip="Position de départ">⏮</button>
+      <button class="btn-nav" id="btnPrev" data-tip="Coup précédent">◀</button>
+      <button class="btn-nav" id="btnNext" data-tip="Coup suivant">▶</button>
+      <button class="btn-nav" id="btnLast" data-tip="Dernier coup">⏭</button>
+      <label class="flip-wrap">
+        <input type="checkbox" id="chkFlip" />
+        <span>Retourner l'échiquier</span>
+      </label>
+    </div>
+
+    <div class="row">
+      <button class="btn-jump" id="btnInacc"></button>
+      <button class="btn-jump" id="btnMistake"></button>
+      <button class="btn-jump" id="btnBlunder"></button>
+    </div>
+
+    <div class="move-head">
+      <div class="move-title" id="moveTitle"></div>
+      <button class="branch-back-btn" id="btnExitBranch">
+        <span>↩</span><span>Retour à la partie</span>
+      </button>
+    </div>
+
+    <div class="metrics">
+      <div class="metric-box">
+        <div class="metric-lbl" id="lblPlayed"></div>
+        <div class="metric-val" id="valPlayed"></div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-lbl">Meilleur coup (flèche verte)</div>
+        <div class="metric-val" id="valBest"></div>
+      </div>
+    </div>
+
+    <div class="banner" id="banner">
+      <span id="bannerLabel"></span>
+      <span id="bannerDetail"></span>
+    </div>
+
+    <div class="eval-line" id="evalLine"></div>
+    <div class="outcome-pill" id="outcomePill" style="display:none;"></div>
+  </div>
+</div>
+
+<!-- ==================== MODE JEU ==================== -->
+<div class="layout hidden" id="playRoot">
+  <div class="board-col">
+    <div class="player-bar" id="plPlayerTop"></div>
+    <div class="board" id="plBoard">
+      <div class="squares" id="plSquares"></div>
+      <div class="pieces" id="plPieces"></div>
+      <div class="promo-backdrop" id="plPromoBackdrop">
+        <div class="promo-menu" id="plPromoMenu"></div>
+      </div>
+    </div>
+    <div class="player-bar" id="plPlayerBot"></div>
+  </div>
+
+  <div class="panel">
+    <div class="card">
+      <div class="grid-2">
+        <div class="field">
+          <label for="selMode">Mode de jeu</label>
+          <select id="selMode">
+            <option value="bot" selected>Contre l'ordinateur</option>
+            <option value="self">Contre soi-même</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="selCadence">Cadence</label>
+          <select id="selCadence">
+            <option value="60+0">🚀 Bullet (1 min)</option>
+            <option value="120+1">🚀 Bullet (2 min + 1s)</option>
+            <option value="180+2">⚡ Blitz (3 min + 2s)</option>
+            <option value="300+0">⚡ Blitz (5 min)</option>
+            <option value="600+0" selected>🕒 Rapide (10 min)</option>
+            <option value="900+10">🕒 Rapide (15 min + 10s)</option>
+            <option value="1800+0">⏳ Classique (30 min)</option>
+            <option value="none">Sans pendule</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid-2" id="botConfigRow">
+        <div class="field">
+          <label for="selLevel">Niveau de l'ordinateur</label>
+          <select id="selLevel">
+            <option value="600" selected>Novice (~600 Elo)</option>
+            <option value="1000">Débutant (~1000 Elo)</option>
+            <option value="1400">Intermédiaire (~1400 Elo)</option>
+            <option value="1700">Avancé (~1700 Elo)</option>
+            <option value="2000">Expert (~2000 Elo)</option>
+            <option value="2300">Maître (~2300 Elo)</option>
+            <option value="2500">Grand Maître (~2500 Elo)</option>
+            <option value="2800">Super Grand Maître (~2800 Elo)</option>
+            <option value="max">Stockfish (~3100 Elo)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="selSide">Votre camp</label>
+          <select id="selSide">
+            <option value="w" selected>Blancs</option>
+            <option value="b">Noirs</option>
+            <option value="r">Aléatoire</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn-flex" id="btnUndo" disabled>Annuler le coup</button>
+        <button class="btn-flex" id="btnNew">Nouvelle partie</button>
+        <button class="btn-flex btn-danger" id="btnResign" disabled>Abandonner</button>
+      </div>
+    </div>
+
+    <div class="status-box" id="statusBox">
+      <span id="statusText">Aux Blancs de jouer</span>
+      <span class="move-count" id="moveCount">0 coup</span>
+    </div>
+
+    <div class="resign-offer hidden" id="resignOffer">
+      <span>L'ordinateur estime la position perdue et souhaite abandonner.</span>
+      <div class="btn-row">
+        <button class="btn-flex" id="btnAcceptResign">Accepter la victoire</button>
+        <button class="btn-flex" id="btnContinueGame">Continuer la partie</button>
+      </div>
+    </div>
+
+    <button class="btn-primary" id="btnEstimate" disabled>Prédiction du classement Elo</button>
+    <span class="hint" id="estimateHint">Encore 10 coups complets avant de pouvoir prédire l'Elo.</span>
+  </div>
+</div>
+
+<script type="module">
+  import { sendToStreamlit, loadChessJs } from "./common.js";
+  import { mountAnalysis } from "./analysis.js";
+  import { mountPlay } from "./play.js";
+
+  let ChessCtor = null;
+  let chessLoaded = false;
+  let pendingArgs = null;
+  let activeMode = null;
+
+  function handleRender(args) {
+    const mode = args.mode === "analysis" ? "analysis" : "play";
+    if (!activeMode) {
+      activeMode = mode;
+      document.body.classList.add(`mode-${mode}`);
+      document
+        .getElementById(mode === "analysis" ? "analysisRoot" : "playRoot")
+        .classList.remove("hidden");
+    }
+    if (activeMode === "analysis") {
+      mountAnalysis(args, ChessCtor);
+    } else {
+      mountPlay(args, ChessCtor);
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    if (!event.data || event.data.type !== "streamlit:render") return;
+    const args = event.data.args || {};
+    if (!chessLoaded) {
+      pendingArgs = args;
+      return;
+    }
+    handleRender(args);
+  });
+
+  sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+  ChessCtor = await loadChessJs();
+  chessLoaded = true;
+  if (pendingArgs) {
+    const args = pendingArgs;
+    pendingArgs = null;
+    handleRender(args);
+  }
+</script>
+</body>
+</html>

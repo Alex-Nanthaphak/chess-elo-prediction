@@ -28,11 +28,12 @@ from src.ui import (
     prepare_interactive_moves,
     render_app_title,
     render_chart_card,
-    render_tooltip_label,
+    render_play_board,
     render_profile_card_99,
     render_profile_metrics,
     render_sliding_board_viewer,
     render_stockfish_badge,
+    render_tooltip_label,
 )
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -115,11 +116,11 @@ st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un mê
 with st.sidebar:
     st.header("Paramètres")
     render_tooltip_label(
-        "Temps d'analyse de Stockfish (s / coup)",
+        "Temps d'analyse de Stockfish (s/coup)",
         "Plus élevé = analyse plus fine, mais plus lente.",
     )
     sf_time = st.slider(
-        "Temps d'analyse de Stockfish (s / coup)",
+        "Temps d'analyse de Stockfish (s/coup)",
         min_value=0.01,
         max_value=0.20,
         value=0.05,
@@ -153,14 +154,20 @@ with st.sidebar:
 has_results = isinstance(st.session_state.get("results"), dict)
 run_id = st.session_state.get("run_id", 0)
 # Les espaces de largeur nulle forcent Streamlit à replier l'expander après chaque nouvelle analyse
-expander_label = "Importer ou coller des parties PGN" + ("\u200b" * run_id)
+expander_label = "Parties à analyser" + ("\u200b" * run_id)
 
 with st.expander(expander_label, expanded=not has_results):
-    tab_api, tab_upload, tab_paste = st.tabs(
-        ["Importer via un pseudo", "Importer des fichiers", "Coller un texte PGN"]
-    )
+    tab_api, tab_upload, tab_paste, tab_play = st.tabs([
+        "Importer via un pseudo",
+        "Importer des fichiers",
+        "Coller un texte PGN",
+        "Jouer une partie",
+    ])
     upload_pgn = ""
     paste_pgn = ""
+    play_pgn = ""
+    play_main_player = None
+    run_play = False
 
     with tab_api:
         with st.form("form_api", border=False):
@@ -229,6 +236,18 @@ with st.expander(expander_label, expanded=not has_results):
                 key="demo_paste",
             )
 
+    with tab_play:
+        play_payload = render_play_board(board_size=500, key="live_play_board")
+        if (
+            isinstance(play_payload, dict)
+            and play_payload.get("pgn")
+            and play_payload.get("nonce") != st.session_state.get("last_played_nonce")
+        ):
+            st.session_state["last_played_nonce"] = play_payload["nonce"]
+            play_pgn = play_payload["pgn"]
+            play_main_player = play_payload.get("main_player", "Vous")
+            run_play = True
+
 demo_clicked = demo_api or demo_upload or demo_paste
 
 if run_api and not api_user.strip():
@@ -238,7 +257,7 @@ elif run_upload and not upload_pgn.strip():
 elif run_paste and not paste_pgn.strip():
     st.warning("Veuillez coller un texte PGN avant de lancer la prédiction.")
 
-elif run_api or run_upload or run_paste or demo_clicked:
+elif run_api or run_upload or run_paste or run_play or demo_clicked:
     progress = st.progress(0, text="Préparation de l'analyse...")
     analysis_ok = False
 
@@ -269,6 +288,8 @@ elif run_api or run_upload or run_paste or demo_clicked:
                     source_pgn = load_demo_pgn(ASSETS_DIR / "demo.pgn")
                 elif run_upload:
                     source_pgn = upload_pgn
+                elif run_play:
+                    source_pgn = play_pgn
                 else:
                     source_pgn = paste_pgn
 
@@ -292,6 +313,8 @@ elif run_api or run_upload or run_paste or demo_clicked:
                 )
             elif run_upload:
                 source_pgn = upload_pgn
+            elif run_play:
+                source_pgn = play_pgn
             else:
                 source_pgn = paste_pgn
 
@@ -308,9 +331,12 @@ elif run_api or run_upload or run_paste or demo_clicked:
         st.session_state["interactive_moves_cache"] = {}
         st.session_state.pop("sel_profil", None)
         st.session_state.pop("sel_shap", None)
-        st.session_state["imported_user"] = (
-            api_user.strip().lower() if (run_api and api_user.strip()) else None
-        )
+        if run_api and api_user.strip():
+            st.session_state["imported_user"] = api_user.strip().lower()
+        elif run_play and play_main_player:
+            st.session_state["imported_user"] = play_main_player.strip().lower()
+        else:
+            st.session_state["imported_user"] = None
     except Exception as e:
         st.session_state.pop("results", None)
         st.error(str(e))
@@ -340,8 +366,15 @@ if has_results:
 
     n_profiles = len(df_profiles)
     if n_profiles > 0:
+        imported_user = st.session_state.get("imported_user")
+        user_rows = (
+            df_profiles[df_profiles["player_name"].str.lower() == imported_user]
+            if imported_user
+            else pd.DataFrame()
+        )
+        base_df = user_rows if not user_rows.empty else df_profiles
         default_idx = int(
-            df_profiles.sort_values(["n_games", "Elo prédit"], ascending=[False, False]).index[0]
+            base_df.sort_values(["n_games", "Elo prédit"], ascending=[False, False]).index[0]
         )
         for key in ("sel_profil", "sel_shap"):
             val = st.session_state.get(key)
@@ -405,9 +438,9 @@ if has_results:
                     )
 
         expander_title = (
-            "Voir le détail de la partie analysée"
+            "Afficher le détail de la partie analysée"
             if n_analyzed == 1
-            else f"Voir le détail des {n_analyzed} parties analysées"
+            else f"Afficher le détail des {n_analyzed} parties analysées"
         )
         with st.expander(expander_title):
             unified_games = build_unified_games_table(games_summary)

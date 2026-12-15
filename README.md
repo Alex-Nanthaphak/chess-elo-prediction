@@ -148,7 +148,7 @@ L'application s'appuie sur deux services découplés, conteneurisés avec **Dock
 
 ### Fonctionnalités de l'interface Streamlit
 
-L'interface propose plusieurs méthodes d'importation des parties : recherche par pseudo sur **Lichess** ou **Chess.com** (jusqu'aux 20 dernières parties), import de fichiers `.pgn` / `.txt`, collage de texte PGN brut ou test sur des exemples de parties intégrés. Le temps d'analyse par coup accordé à Stockfish est configurable depuis la barre latérale.
+L'interface propose plusieurs façons de fournir des parties : recherche par pseudo sur **Lichess** ou **Chess.com** (jusqu'aux 20 dernières parties), import de fichiers `.pgn` / `.txt`, collage de texte PGN brut, test sur des exemples intégrés, ou **partie jouée en direct** sur l'échiquier intégré (contre l'ordinateur sur 9 niveaux ou contre soi-même avec cadence et pendule configurables). Le temps d'analyse par coup accordé à Stockfish est réglable depuis la barre latérale.
 
 Les résultats sont organisés en quatre onglets :
 
@@ -166,13 +166,14 @@ chess-elo-prediction/
 ├── models/                 # Pipeline CatBoost entraîné (.joblib)
 ├── notebooks/              # Analyse exploratoire et graphiques
 ├── src/
+│   ├── chess_board/        # Composant échiquier interactif (jeu & analyse JS/CSS)
 │   ├── api.py              # API REST d'inférence (FastAPI)
 │   ├── config.py           # Constantes globales et chemins
 │   ├── data_loader.py      # Collecte Lichess et APIs joueurs
 │   ├── features.py         # Feature engineering et agrégation par profil
 │   ├── predict.py          # Annotation Stockfish et prédiction
 │   ├── train.py            # Benchmark, Optuna et MLflow
-│   └── ui.py               # Composants UI, SHAP & échiquier JS
+│   └── ui.py               # Composants UI et graphiques SHAP
 ├── static/                 # Binaire Stockfish WASM 
 │
 ├── app.py                  # Point d'entrée Streamlit
