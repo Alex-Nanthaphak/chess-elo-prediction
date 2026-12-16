@@ -656,11 +656,11 @@ function stepLast() {
 }
 
 function describeBranchOutcome(g, sideLbl) {
-  if (g.isCheckmate()) return `Variante · Échec et mat pour les ${sideLbl}`;
-  if (g.isStalemate()) return "Variante · Partie nulle par pat";
-  if (g.isInsufficientMaterial()) return "Variante · Matériel insuffisant";
-  if (g.isThreefoldRepetition()) return "Variante · Nulle par répétition";
-  if (g.isDraw()) return "Variante · Partie nulle";
+  if (g.isCheckmate()) return `Échec et mat – Victoire des ${sideLbl}`;
+  if (g.isStalemate()) return "Partie nulle par pat";
+  if (g.isInsufficientMaterial()) return "Partie nulle (matériel insuffisant)";
+  if (g.isThreefoldRepetition()) return "Partie nulle par répétition";
+  if (g.isDraw()) return "Partie nulle";
   return null;
 }
 

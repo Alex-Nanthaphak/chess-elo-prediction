@@ -552,7 +552,7 @@ if has_results:
         analyzed_games = res.get("analyzed_games", [])
         if analyzed_games:
             game_labels = [
-                f"#{g['game_id']} · {format_readable_cadence(g['cadence'])} – "
+                f"#{g['game_id']} {format_readable_cadence(g['cadence'])} – "
                 f"{g['white']} vs {g['black']} ({g['result']})"
                 for g in analyzed_games
             ]

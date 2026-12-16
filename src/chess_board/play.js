@@ -276,7 +276,7 @@ function startClockIfNeeded() {
       playSound("lowtime");
     }
     if (whiteClk <= 0) {
-      endGame("0-1", "Time forfeit", "Temps écoulé · Victoire des Noirs");
+      endGame("0-1", "Time forfeit", "Temps écoulé – Victoire des Noirs");
       return;
     }
   } else {
@@ -286,7 +286,7 @@ function startClockIfNeeded() {
       playSound("lowtime");
     }
     if (blackClk <= 0) {
-      endGame("1-0", "Time forfeit", "Temps écoulé · Victoire des Blancs");
+      endGame("1-0", "Time forfeit", "Temps écoulé – Victoire des Blancs");
       return;
     }
   }
@@ -488,7 +488,7 @@ function endGame(res, term, reason) {
 function checkGameEnd(lastColor) {
   if (chess.isCheckmate()) {
     const winner = lastColor === "w" ? "Blancs" : "Noirs";
-    endGame(lastColor === "w" ? "1-0" : "0-1", "Normal", `Échec et mat · Victoire des ${winner}`);
+    endGame(lastColor === "w" ? "1-0" : "0-1", "Normal", `Échec et mat – Victoire des ${winner}`);
     return true;
   }
   if (chess.isStalemate()) { endGame("1/2-1/2", "Normal", "Partie nulle par pat"); return true; }
@@ -588,7 +588,7 @@ function resignGame() {
   const loser = mode === "bot" ? humanColor : chess.turn();
   const res = loser === "w" ? "0-1" : "1-0";
   const winner = loser === "w" ? "Noirs" : "Blancs";
-  endGame(res, "Normal", `Abandon · Victoire des ${winner}`);
+  endGame(res, "Normal", `Abandon – Victoire des ${winner}`);
 }
 
 function buildPgn() {
@@ -663,7 +663,7 @@ export function mountPlay(args, chessCtor) {
     document.getElementById("btnAcceptResign").onclick = () => {
       const res = humanColor === "w" ? "1-0" : "0-1";
       const winner = humanColor === "w" ? "Blancs" : "Noirs";
-      endGame(res, "Normal", `Abandon de l'ordinateur · Victoire des ${winner}`);
+      endGame(res, "Normal", `Abandon de l'ordinateur – Victoire des ${winner}`);
     };
 
     document.getElementById("btnContinueGame").onclick = () => {

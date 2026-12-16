@@ -300,7 +300,7 @@ def render_profile_card_99(row_sel: pd.Series) -> None:
             "Finale",
             _exp_score(row_sel.get("acpl_endgame_mean"), k=0.009),
             "Non atteinte",
-            "Qualité des coups avec peu de pièces restantes (basée sur l'ACPL).",
+            "Qualité des coups avec peu de pièces (basée sur l'ACPL).",
         ),
         (
             "Solidité",
@@ -430,7 +430,7 @@ def plot_quality_charts(row_sel: pd.Series) -> tuple[bytes, bytes]:
     phases = [
         ("Ouverture\n(coups 1-10)", row_sel["acpl_opening_mean"], "#4D8CC4"),
         ("Milieu de jeu\n(coups 11+)", row_sel["acpl_middlegame_mean"], "#4D8CC4"),
-        ("Finale\n(peu de pièces restantes)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
+        ("Finale\n(peu de pièces)", row_sel["acpl_endgame_mean"], "#4D8CC4"),
     ]
     labels = [p[0] for p in phases]
     vals = [p[1] if pd.notna(p[1]) else 0.0 for p in phases]
@@ -567,20 +567,22 @@ def describe_game_outcome(game: chess.pgn.Game, final_board: chess.Board) -> str
     h = game.headers
     res = h.get("Result", "*")
     raw_term = h.get("Termination", "").lower()
-    winner = "les Blancs" if res == "1-0" else ("les Noirs" if res == "0-1" else None)
+    winner = "Blancs" if res == "1-0" else ("Noirs" if res == "0-1" else None)
 
     if final_board.is_checkmate() and winner:
-        return f"Fin de partie ({res}) · Victoire pour {winner} par échec et mat"
+        return f"Échec et mat – Victoire des {winner}"
     if any(k in raw_term for k in ("time forfeit", "on time", "au temps", "temps écoulé")) and winner:
-        return f"Fin de partie ({res}) · Victoire pour {winner} au temps"
+        return f"Temps écoulé – Victoire des {winner}"
     if res == "1/2-1/2":
         if final_board.is_stalemate():
-            return "Fin de partie (½-½) · Partie nulle par pat"
+            return "Partie nulle par pat"
+        if final_board.is_repetition(3):
+            return "Partie nulle par répétition"
         if final_board.is_insufficient_material():
-            return "Fin de partie (½-½) · Partie nulle (matériel insuffisant)"
-        return "Fin de partie (½-½) · Partie nulle"
+            return "Partie nulle (matériel insuffisant)"
+        return "Partie nulle"
     if winner:
-        return f"Fin de partie ({res}) · Victoire pour {winner} par abandon"
+        return f"Abandon – Victoire des {winner}"
     return "Fin de partie"
 
 
@@ -609,6 +611,7 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
     board = game.board()
     moves = []
     prev_eval = 20.0
+    prev_eval_cpl = 20.0
     prev_mate: int | None = None
 
     for ply, node in enumerate(nodes, start=1):
@@ -629,8 +632,10 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
 
         if checkmate_side:
             curr_eval = 1000.0 if turn == chess.WHITE else -1000.0
+            curr_eval_cpl = curr_eval
             curr_mate = 0
         elif ev is not None:
+            curr_eval_cpl = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
             curr_mate = ev.white().mate()
             if curr_mate is not None and curr_mate != 0:
                 curr_eval = 1000.0 if curr_mate > 0 else -1000.0
@@ -639,9 +644,10 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
         else:
             curr_mate = None
             curr_eval = prev_eval
+            curr_eval_cpl = prev_eval_cpl
 
         sign = 1.0 if turn == chess.WHITE else -1.0
-        cpl = 0.0 if checkmate_side else max(0.0, sign * (prev_eval - curr_eval))
+        cpl = 0.0 if checkmate_side else max(0.0, sign * (prev_eval_cpl - curr_eval_cpl))
 
         moves.append({
             "ply": ply,
@@ -664,6 +670,7 @@ def extract_game_moves(pgn_text: str) -> list[dict]:
             "outcome": None,
         })
         prev_eval = curr_eval
+        prev_eval_cpl = curr_eval_cpl
         prev_mate = curr_mate
 
     if moves:
