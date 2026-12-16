@@ -523,17 +523,52 @@ export function createStockfishWorker({ onReady, onLine, onFail }) {
 
 let SOUNDS = {};
 let soundEnabled = false;
+let audioCtx = null;
+const decodedBuffers = new Map();
+let lastMoveSoundTs = 0;
+let activeMoveSource = null;
+let outcomeSoundTimer = null;
+
+function getAudioContext() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  return audioCtx;
+}
+
+function dataUriToArrayBuffer(uri) {
+  const b64 = uri.split(",")[1];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
 
 export function setSounds(soundsMap) {
-  if (soundsMap) SOUNDS = soundsMap;
+  if (!soundsMap) return;
+  SOUNDS = soundsMap;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  for (const [key, uri] of Object.entries(soundsMap)) {
+    if (!uri || decodedBuffers.has(key)) continue;
+    try {
+      const buf = dataUriToArrayBuffer(uri);
+      ctx.decodeAudioData(buf, (decoded) => decodedBuffers.set(key, decoded), () => {});
+    } catch (_) {}
+  }
 }
 
 export function setSoundEnabled(enabled) {
   soundEnabled = Boolean(enabled);
 }
 
-export function playSound(kind) {
+export function playSound(kind, { throttleMs = 0, interruptMove = false } = {}) {
   if (!soundEnabled || !SOUNDS) return;
+  const now = performance.now();
+  if (throttleMs > 0 && now - lastMoveSoundTs < throttleMs) return;
+
   const fallback = {
     capture: "move",
     victory: "genericnotify",
@@ -542,21 +577,51 @@ export function playSound(kind) {
     lowtime: "genericnotify",
     genericnotify: "move",
   };
-  const uri = SOUNDS[kind] || SOUNDS[fallback[kind]];
-  if (!uri) return;
+  const resolvedKey = SOUNDS[kind] ? kind : fallback[kind];
+  if (!resolvedKey || !SOUNDS[resolvedKey]) return;
+
+  if (throttleMs > 0) lastMoveSoundTs = now;
+
+  const ctx = getAudioContext();
+  const buffer = decodedBuffers.get(resolvedKey);
+  if (ctx && buffer) {
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (interruptMove && activeMoveSource) {
+      try { activeMoveSource.stop(); } catch (_) {}
+      activeMoveSource = null;
+    }
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.value = 0.7;
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    source.start(0);
+    if (interruptMove) activeMoveSource = source;
+    return;
+  }
+
+  // Repli HTML5 si le décodage Web Audio n'est pas encore terminé
   try {
-    const audio = new Audio(uri);
+    const audio = new Audio(SOUNDS[resolvedKey]);
     audio.volume = 0.7;
     audio.play().catch(() => {});
   } catch (_) {}
 }
 
-export function playMoveSound(moveObj) {
+export function playMoveSound(moveObj, { fromSlider = false } = {}) {
   if (!moveObj || moveObj.is_start) return;
+  if (outcomeSoundTimer) {
+    clearTimeout(outcomeSoundTimer);
+    outcomeSoundTimer = null;
+  }
   const san = String(moveObj.san || "");
-  playSound(san.includes("x") ? "capture" : "move");
-  if (moveObj.outcome) {
+  playSound(san.includes("x") ? "capture" : "move", {
+    throttleMs: fromSlider ? 65 : 0,
+    interruptMove: true,
+  });
+  if (moveObj.outcome && !fromSlider) {
     const isDraw = /nulle|pat|matériel insuffisant/i.test(moveObj.outcome);
-    setTimeout(() => playSound(isDraw ? "draw" : "genericnotify"), 120);
+    outcomeSoundTimer = setTimeout(() => playSound(isDraw ? "draw" : "genericnotify"), 120);
   }
 }

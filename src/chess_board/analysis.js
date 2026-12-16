@@ -588,7 +588,7 @@ function exitBranch(doRender = true) {
   if (doRender) render(undone ? "backward" : "none", undone);
 }
 
-function goTo(idx, animMode = "forward") {
+function goTo(idx, animMode = "forward", fromSlider = false) {
   if (interaction) interaction.reset();
   cancelLiveEval();
   if (branch) {
@@ -601,8 +601,8 @@ function goTo(idx, animMode = "forward") {
   curIdx = nextIdx;
   render(animMode, undoneMove);
   if (nextIdx !== prevIdx) {
-    if (animMode === "backward") playSound("move");
-    else playMoveSound(MOVES[nextIdx]);
+    if (animMode === "backward") playSound("move", { throttleMs: fromSlider ? 65 : 0, interruptMove: true });
+    else playMoveSound(MOVES[nextIdx], { fromSlider });
   }
 }
 
@@ -882,7 +882,7 @@ export function mountAnalysis(args, chessCtor) {
     document.getElementById("btnNext").onclick = stepForward;
     document.getElementById("btnLast").onclick = stepLast;
     document.getElementById("btnExitBranch").onclick = () => exitBranch(true);
-    document.getElementById("plySlider").oninput = (e) => goTo(parseInt(e.target.value, 10), "none");
+    document.getElementById("plySlider").oninput = (e) => goTo(parseInt(e.target.value, 10), "none", true);
     document.getElementById("chkFlip").onchange = (e) => {
       flipped = e.target.checked;
       if (interaction) interaction.reset();

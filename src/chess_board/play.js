@@ -656,10 +656,7 @@ export function mountPlay(args, chessCtor) {
       else updateBarsOnly();
     };
     document.getElementById("selSide").onchange = startNewGame;
-    document.getElementById("btnNew").onclick = () => {
-      startNewGame();
-      playSound("genericnotify");
-    };
+    document.getElementById("btnNew").onclick = startNewGame;
     document.getElementById("btnUndo").onclick = undoMove;
     document.getElementById("btnResign").onclick = resignGame;
 
