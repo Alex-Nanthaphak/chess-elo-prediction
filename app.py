@@ -506,7 +506,7 @@ if has_results:
             )
             row_sel = df_profiles.iloc[selected_idx]
             profile_key = (row_sel["time_category"], row_sel["player_name"])
-            render_profile_metrics(row_sel)
+            render_profile_metrics(row_sel, show_cards=False)
 
             cache_key = ("shap", profile_key)
             if cache_key not in plot_cache:

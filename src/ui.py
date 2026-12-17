@@ -195,7 +195,7 @@ def render_metric_card(label: str, value: str, tooltip: str | None = None) -> No
     )
 
 
-def render_profile_metrics(row_sel: pd.Series) -> None:
+def render_profile_metrics(row_sel: pd.Series, show_cards: bool = True) -> None:
     rel_label, margin, rel_color = estimate_reliability(row_sel)
     elo = int(row_sel["Elo prédit"])
 
@@ -207,6 +207,9 @@ def render_profile_metrics(row_sel: pd.Series) -> None:
         f'</div>',
         unsafe_allow_html=True,
     )
+
+    if not show_cards:
+        return
 
     m1, m2, m3 = st.columns(3)
     with m1:
@@ -792,6 +795,15 @@ def prepare_interactive_moves(
                 or (best_uci is None and m["cpl"] == 0 and not blunders_into_mate)
             )
             label, detail, color, arrow_name = classify_move(m["cpl"], is_best)
+
+            is_decided = (
+                abs(m["eval_before"]) >= 1000.0
+                and abs(m["eval_after"]) >= 1000.0
+                and (m["eval_before"] * m["eval_after"] > 0)
+            )
+            if is_decided and not m["checkmate_side"] and best_uci != m["uci"]:
+                is_best = False
+                label, detail, color, arrow_name = "Position décisive", "", "#9CA3AF", "flèche grise"
 
             if blunders_into_mate and not engine_agrees_best:
                 m["cpl"] = max(m["cpl"], 200.0)
