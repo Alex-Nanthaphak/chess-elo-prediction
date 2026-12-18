@@ -8,6 +8,7 @@ import {
   sendToStreamlit,
   setFrameHeight,
   playSound,
+  bindSoundButton,
 } from "./common.js";
 
 const BOT_LEVELS = {
@@ -21,6 +22,8 @@ const BOT_LEVELS = {
   "2800": { label: "Super Grand Maître", eloTag: "~2800", limit: true,  uciElo: 2750, skill: 19, multiPv: 1, movetime: 700 },
   "max":  { label: "Stockfish",          eloTag: "~3100", limit: false, skill: 20, multiPv: 1, movetime: 900 },
 };
+
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 let mounted = false;
 let ChessCtor = null;
@@ -45,6 +48,7 @@ let lowTimePlayedWhite = false;
 let lowTimePlayedBlack = false;
 
 let history = [];
+let viewIdx = 0; // 0 = position de départ, history.length = position en direct
 let gameOver = false;
 let resultStr = "*";
 let termination = "Normal";
@@ -261,7 +265,7 @@ function stopClock() {
 
 function startClockIfNeeded() {
   stopClock();
-  if (!hasClock || gameOver || history.length === 0) return;
+  if (!hasClock || gameOver || history.length < 2) return;
   lastTick = performance.now();
   clockTimer = setInterval(() => {
     if (gameOver || !hasClock) { stopClock(); return; }
@@ -338,10 +342,31 @@ function getPlayersMeta() {
   };
 }
 
+function getViewedFen() {
+  if (viewIdx === 0 || history.length === 0) return START_FEN;
+  return history[viewIdx - 1].fen;
+}
+
+function goToView(idx, animMode = "none") {
+  const prev = viewIdx;
+  const next = Math.max(0, Math.min(history.length, idx));
+  if (next === prev) return;
+  if (interaction) interaction.reset();
+  const undoneUci = (animMode === "backward" && prev === next + 1) ? history[next].uci : null;
+  viewIdx = next;
+  render(animMode, undoneUci);
+  if (animMode === "backward" || viewIdx === 0) {
+    playSound("move", { interruptMove: true });
+  } else {
+    const san = String(history[viewIdx - 1].san || "");
+    playSound(san.includes("x") ? "capture" : "move", { interruptMove: true });
+  }
+}
+
 function updateBarsOnly(boardPieces = null) {
   if (!chess) return;
-  const piecesArr = boardPieces || parseFen(chess.fen());
-  const activeSide = (!gameOver && !pendingBotMove && history.length > 0)
+  const piecesArr = boardPieces || parseFen(getViewedFen());
+  const activeSide = (!gameOver && !pendingBotMove && history.length >= 2)
     ? (chess.turn() === "w" ? "white" : "black")
     : null;
 
@@ -365,8 +390,34 @@ function updateStatus() {
   const txt = document.getElementById("statusText");
   const cnt = document.getElementById("moveCount");
   const fullMoves = Math.floor(history.length / 2);
+  const humanStarted =
+    mode === "bot" && humanColor === "b"
+      ? history.length >= 2
+      : history.length >= 1;
+  const started = humanStarted || gameOver;
+  const hideStatus = !started && !botThinking && history.length === 0;
 
-  cnt.textContent = `${fullMoves} coup${fullMoves > 1 ? "s" : ""}`;
+  const settingsEl = document.getElementById("settingsCard");
+  const statusEl = document.getElementById("statusBox");
+  const prevSettingsHidden = settingsEl.classList.contains("hidden");
+  const prevStatusHidden = statusEl.classList.contains("hidden");
+
+  settingsEl.classList.toggle("hidden", started);
+  document.getElementById("plNavRow").classList.toggle("hidden", !started);
+  document.getElementById("plActionRow").classList.toggle("hidden", !started);
+  statusEl.classList.toggle("hidden", hideStatus);
+
+  if (prevSettingsHidden !== started || prevStatusHidden !== hideStatus) {
+    syncHeight();
+  }
+  document.getElementById("statusBox").classList.toggle("hidden", !started && !botThinking);
+
+  if (viewIdx < history.length) {
+    const viewLbl = viewIdx === 0 ? "Début" : `Coup ${Math.ceil(viewIdx / 2)}`;
+    cnt.textContent = `${viewLbl} / ${fullMoves}`;
+  } else {
+    cnt.textContent = `${fullMoves} coup${fullMoves > 1 ? "s" : ""}`;
+  }
   box.classList.remove("over", "thinking");
 
   if (gameOver) {
@@ -385,8 +436,11 @@ function updateStatus() {
 
   const canEstimate = history.length >= 20;
   document.getElementById("btnEstimate").disabled = !canEstimate;
-  document.getElementById("btnUndo").disabled = history.length === 0;
   document.getElementById("btnResign").disabled = gameOver || history.length === 0;
+  document.getElementById("plBtnFirst").disabled = viewIdx === 0;
+  document.getElementById("plBtnPrev").disabled = viewIdx === 0;
+  document.getElementById("plBtnNext").disabled = viewIdx >= history.length;
+  document.getElementById("plBtnLast").disabled = viewIdx >= history.length;
 
   const hint = document.getElementById("estimateHint");
   if (!canEstimate) {
@@ -399,27 +453,32 @@ function updateStatus() {
   }
 }
 
-function render(animMode = "none") {
+function render(animMode = "none", undoneUci = null) {
   if (!chess) return;
-  const last = history.length ? history[history.length - 1] : null;
+  const viewedFen = getViewedFen();
+  const isLive = viewIdx === history.length;
+  const last = viewIdx > 0 ? history[viewIdx - 1] : null;
+
   let checkSq = null;
-  if (chess.inCheck()) {
-    const kSym = chess.turn() === "w" ? "K" : "k";
-    const kPiece = parseFen(chess.fen()).find((p) => p.sym === kSym);
+  const checkBoard = isLive ? chess : (ChessCtor ? new ChessCtor(viewedFen) : null);
+  if (checkBoard && checkBoard.inCheck()) {
+    const kSym = checkBoard.turn() === "w" ? "K" : "k";
+    const kPiece = parseFen(viewedFen).find((p) => p.sym === kSym);
     if (kPiece) checkSq = sqName(kPiece.file, kPiece.rank);
   }
 
   const boardPieces = renderBoard({
     sqEl: document.getElementById("plSquares"),
     piecesEl: document.getElementById("plPieces"),
-    fen: chess.fen(),
+    fen: viewedFen,
     lastUci: last ? last.uci : null,
-    selectedSq: interaction ? interaction.getSelectedSq() : null,
-    legalTargets: interaction ? interaction.getLegalTargets() : [],
+    selectedSq: isLive && interaction ? interaction.getSelectedSq() : null,
+    legalTargets: isLive && interaction ? interaction.getLegalTargets() : [],
     checkSq,
     flipped,
     pieces: PIECES,
     animMode,
+    undoneUci,
   });
 
   updateBarsOnly(boardPieces);
@@ -449,6 +508,7 @@ function startNewGame() {
 
   chess = new ChessCtor();
   history = [];
+  viewIdx = 0;
   gameOver = false;
   resultStr = "*";
   termination = "Normal";
@@ -511,7 +571,7 @@ function executeMove(fromSq, toSq, promotion, fromDrag) {
   }
   if (!mv) return false;
 
-  if (hasClock && history.length > 0) {
+  if (hasClock && history.length >= 2) {
     if (mv.color === "w") whiteClk += incSec;
     else blackClk += incSec;
   }
@@ -521,10 +581,10 @@ function executeMove(fromSq, toSq, promotion, fromDrag) {
     san: mv.san,
     uci: mv.from + mv.to + (mv.promotion || ""),
     color: mv.color,
+    fen: chess.fen(),
     clk: moveClk,
-    prevWhiteClk,
-    prevBlackClk,
   });
+  viewIdx = history.length;
 
   playSound(mv.captured ? "capture" : "move");
 
@@ -536,51 +596,6 @@ function executeMove(fromSq, toSq, promotion, fromDrag) {
     }
   }
   return true;
-}
-
-function undoMove() {
-  if (!chess || history.length === 0) return;
-  cancelBot();
-  stopClock();
-  if (interaction) interaction.reset();
-
-  botResignOffered = false;
-  botDownStreak = 0;
-  pendingBotMove = null;
-  document.getElementById("resignOffer").classList.add("hidden");
-
-  let steps = 1;
-  if (mode === "bot" && !gameOver && chess.turn() === humanColor && history.length >= 2) {
-    steps = 2;
-  } else if (mode === "bot" && gameOver && history[history.length - 1].color !== humanColor && history.length >= 2) {
-    steps = 2;
-  }
-
-  let lastPopped = null;
-  for (let i = 0; i < steps && history.length > 0; i++) {
-    chess.undo();
-    lastPopped = history.pop();
-  }
-  if (lastPopped && hasClock) {
-    whiteClk = lastPopped.prevWhiteClk;
-    blackClk = lastPopped.prevBlackClk;
-    if (whiteClk >= 10) lowTimePlayedWhite = false;
-    if (blackClk >= 10) lowTimePlayedBlack = false;
-  }
-  playSound("move");
-
-  gameOver = false;
-  resultStr = "*";
-  termination = "Normal";
-  endReason = "";
-
-  startClockIfNeeded();
-  render("none");
-  syncHeight();
-
-  if (mode === "bot" && chess.turn() !== humanColor) {
-    requestBotMove();
-  }
 }
 
 function resignGame() {
@@ -641,7 +656,12 @@ export function mountPlay(args, chessCtor) {
       getPieces: () => PIECES,
       isFlipped: () => flipped,
       canInteract: () => Boolean(
-        chess && !gameOver && !botThinking && !pendingBotMove && (mode !== "bot" || chess.turn() === humanColor)
+        chess &&
+        viewIdx === history.length &&
+        !gameOver &&
+        !botThinking &&
+        !pendingBotMove &&
+        (mode !== "bot" || chess.turn() === humanColor)
       ),
       getFen: () => chess?.fen(),
       onSelectionChange: () => render("none"),
@@ -650,15 +670,24 @@ export function mountPlay(args, chessCtor) {
 
     document.getElementById("selMode").onchange = startNewGame;
     document.getElementById("selCadence").onchange = startNewGame;
-    document.getElementById("selLevel").onchange = () => {
-      levelKey = document.getElementById("selLevel").value;
-      if (history.length === 0) startNewGame();
-      else updateBarsOnly();
-    };
+    document.getElementById("selLevel").onchange = startNewGame;
     document.getElementById("selSide").onchange = startNewGame;
+
+    document.getElementById("plBtnFirst").onclick = () => goToView(0, "none");
+    document.getElementById("plBtnPrev").onclick = () => goToView(viewIdx - 1, "backward");
+    document.getElementById("plBtnNext").onclick = () => goToView(viewIdx + 1, "forward");
+    document.getElementById("plBtnLast").onclick = () => goToView(history.length, "none");
+
     document.getElementById("btnNew").onclick = startNewGame;
-    document.getElementById("btnUndo").onclick = undoMove;
     document.getElementById("btnResign").onclick = resignGame;
+
+    bindSoundButton(document.getElementById("plBtnSound"));
+
+    window.addEventListener("keydown", (e) => {
+      if (e.target && e.target.tagName === "SELECT") return;
+      if (e.key === "ArrowLeft") { e.preventDefault(); goToView(viewIdx - 1, "backward"); }
+      if (e.key === "ArrowRight") { e.preventDefault(); goToView(viewIdx + 1, "forward"); }
+    });
 
     document.getElementById("btnAcceptResign").onclick = () => {
       const res = humanColor === "w" ? "1-0" : "0-1";

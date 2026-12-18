@@ -861,7 +861,6 @@ def render_sliding_board_viewer(
     board_size: int = 420,
     default_flip: bool = False,
     players_meta: dict | None = None,
-    sound_enabled: bool = True,
     key: str = "analysis_board",
 ) -> None:
     """Affiche l'échiquier d'analyse interactif (barre d'évaluation, flèches et variantes Stockfish)."""
@@ -875,7 +874,6 @@ def render_sliding_board_viewer(
         mode="analysis",
         pieces=_get_piece_svg_data_uris(),
         sounds=_get_sound_data_uris(),
-        sound_enabled=sound_enabled,
         moves=moves,
         players_meta=players_meta or {},
         default_flip=default_flip,
@@ -888,7 +886,6 @@ def render_sliding_board_viewer(
 
 def render_play_board(
     board_size: int = 420,
-    sound_enabled: bool = False,
     key: str = "play_board",
 ) -> dict | None:
     """Affiche l'échiquier de jeu interactif (vs Ordinateur ou 2 joueurs) et renvoie le PGN."""
@@ -896,7 +893,6 @@ def render_play_board(
         mode="play",
         pieces=_get_piece_svg_data_uris(),
         sounds=_get_sound_data_uris(),
-        sound_enabled=sound_enabled,
         board_size=board_size,
         key=key,
         default=None,

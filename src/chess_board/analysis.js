@@ -9,6 +9,7 @@ import {
   setFrameHeight,
   playSound,
   playMoveSound,
+  bindSoundButton,
 } from "./common.js";
 
 let mounted = false;
@@ -889,6 +890,8 @@ export function mountAnalysis(args, chessCtor) {
       updateJumpButtons();
       render("none", null);
     };
+
+    bindSoundButton(document.getElementById("anBtnSound"));
 
     window.addEventListener("keydown", (e) => {
       if (e.key === "ArrowLeft") { e.preventDefault(); stepBack(); }

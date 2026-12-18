@@ -522,7 +522,6 @@ export function createStockfishWorker({ onReady, onLine, onFail }) {
 
 
 let SOUNDS = {};
-let soundEnabled = false;
 let audioCtx = null;
 const decodedBuffers = new Map();
 let lastMoveSoundTs = 0;
@@ -560,9 +559,61 @@ export function setSounds(soundsMap) {
   }
 }
 
+const SOUND_KEY = "chess_sound_enabled";
+
+function readSavedSoundPref() {
+  try {
+    return localStorage.getItem(SOUND_KEY) === "true";
+  } catch (_) {
+    return false;
+  }
+}
+
+let soundEnabled = readSavedSoundPref();
+const soundListeners = new Set();
+
+function notifySoundListeners() {
+  for (const fn of soundListeners) fn(soundEnabled);
+}
+
+export function isSoundEnabled() {
+  return soundEnabled;
+}
+
 export function setSoundEnabled(enabled) {
   soundEnabled = Boolean(enabled);
+  notifySoundListeners();
 }
+
+export function toggleSound() {
+  soundEnabled = !soundEnabled;
+  try {
+    localStorage.setItem(SOUND_KEY, String(soundEnabled));
+  } catch (_) {}
+  notifySoundListeners();
+  return soundEnabled;
+}
+
+export function bindSoundButton(btnEl) {
+  if (!btnEl) return;
+  const update = (enabled) => {
+    btnEl.textContent = enabled ? "🔊 Sons activés" : "🔇 Sons coupés";
+    btnEl.classList.toggle("active", enabled);
+    btnEl.setAttribute("aria-pressed", String(enabled));
+  };
+  update(soundEnabled);
+  soundListeners.add(update);
+  btnEl.onclick = () => {
+    toggleSound();
+    btnEl.blur();
+  };
+}
+
+window.addEventListener("storage", (e) => {
+  if (e.key === SOUND_KEY) {
+    setSoundEnabled(e.newValue === "true");
+  }
+});
 
 export function playSound(kind, { throttleMs = 0, interruptMove = false } = {}) {
   if (!soundEnabled || !SOUNDS) return;
@@ -611,17 +662,9 @@ export function playSound(kind, { throttleMs = 0, interruptMove = false } = {}) 
 
 export function playMoveSound(moveObj, { fromSlider = false } = {}) {
   if (!moveObj || moveObj.is_start) return;
-  if (outcomeSoundTimer) {
-    clearTimeout(outcomeSoundTimer);
-    outcomeSoundTimer = null;
-  }
   const san = String(moveObj.san || "");
   playSound(san.includes("x") ? "capture" : "move", {
     throttleMs: fromSlider ? 65 : 0,
     interruptMove: true,
   });
-  if (moveObj.outcome && !fromSlider) {
-    const isDraw = /nulle|pat|matériel insuffisant/i.test(moveObj.outcome);
-    outcomeSoundTimer = setTimeout(() => playSound(isDraw ? "draw" : "genericnotify"), 120);
-  }
 }

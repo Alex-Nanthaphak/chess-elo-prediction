@@ -29,6 +29,9 @@
   </div>
 
   <div class="ctrl" id="ctrlPanel">
+    <div class="sound-bar">
+      <button type="button" class="btn-sound" id="anBtnSound">🔇 Sons coupés</button>
+    </div>
     <div>
       <div class="slider-head">
         <span>Navigation dans la partie</span>
@@ -97,7 +100,11 @@
   </div>
 
   <div class="panel">
-    <div class="card">
+    <div class="sound-bar">
+      <button type="button" class="btn-sound" id="plBtnSound">🔇 Sons coupés</button>
+    </div>
+
+    <div class="card" id="settingsCard">
       <div class="grid-2">
         <div class="field">
           <label for="selMode">Mode de jeu</label>
@@ -110,12 +117,12 @@
           <label for="selCadence">Cadence</label>
           <select id="selCadence">
             <option value="60+0">🚀 Bullet (1 min)</option>
-            <option value="120+1">🚀 Bullet (2 min + 1s)</option>
+            <option value="180+0">⚡ Blitz (3 min)</option>
             <option value="180+2">⚡ Blitz (3 min + 2s)</option>
             <option value="300+0">⚡ Blitz (5 min)</option>
             <option value="600+0" selected>🕒 Rapide (10 min)</option>
             <option value="900+10">🕒 Rapide (15 min + 10s)</option>
-            <option value="1800+0">⏳ Classique (30 min)</option>
+            <option value="1800+20">⏳ Classique (30 min + 20s)</option>
             <option value="none">Sans pendule</option>
           </select>
         </div>
@@ -145,15 +152,16 @@
           </select>
         </div>
       </div>
-
-      <div class="btn-row">
-        <button class="btn-flex" id="btnUndo" disabled>Annuler le coup</button>
-        <button class="btn-flex" id="btnNew">Nouvelle partie</button>
-        <button class="btn-flex btn-danger" id="btnResign" disabled>Abandonner</button>
-      </div>
     </div>
 
-    <div class="status-box" id="statusBox">
+    <div class="nav-row hidden" id="plNavRow">
+      <button class="btn-nav" id="plBtnFirst" data-tip="Position de départ" disabled>⏮</button>
+      <button class="btn-nav" id="plBtnPrev" data-tip="Coup précédent" disabled>◀</button>
+      <button class="btn-nav" id="plBtnNext" data-tip="Coup suivant" disabled>▶</button>
+      <button class="btn-nav" id="plBtnLast" data-tip="Dernier coup" disabled>⏭</button>
+    </div>
+
+    <div class="status-box hidden" id="statusBox">
       <span id="statusText">Aux Blancs de jouer</span>
       <span class="move-count" id="moveCount">0 coup</span>
     </div>
@@ -166,13 +174,20 @@
       </div>
     </div>
 
-    <button class="btn-primary" id="btnEstimate" disabled>Prédiction du classement Elo</button>
-    <span class="hint" id="estimateHint">Encore 10 coups complets avant de pouvoir prédire l'Elo.</span>
+    <div class="btn-row hidden" id="plActionRow">
+      <button class="btn-flex" id="btnNew">Nouvelle partie</button>
+      <button class="btn-flex btn-danger" id="btnResign" disabled>Abandonner</button>
+    </div>
+
+    <div class="panel-footer">
+      <button class="btn-primary" id="btnEstimate" disabled>Prédire le classement Elo</button>
+      <span class="hint" id="estimateHint">Encore 10 coups complets avant de pouvoir prédire l'Elo.</span>
+    </div>
   </div>
 </div>
 
 <script type="module">
-  import { sendToStreamlit, loadChessJs, setSounds, setSoundEnabled } from "./common.js";
+  import { sendToStreamlit, loadChessJs, setSounds } from "./common.js";
   import { mountAnalysis } from "./analysis.js";
   import { mountPlay } from "./play.js";
 
@@ -183,7 +198,6 @@
 
   function handleRender(args) {
     if (args.sounds) setSounds(args.sounds);
-    if (args.sound_enabled !== undefined) setSoundEnabled(args.sound_enabled);
     const mode = args.mode === "analysis" ? "analysis" : "play";
     if (!activeMode) {
       activeMode = mode;
