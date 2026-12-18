@@ -48,6 +48,7 @@ let lowTimePlayedWhite = false;
 let lowTimePlayedBlack = false;
 
 let history = [];
+let savedGames = [];
 let viewIdx = 0; // 0 = position de départ, history.length = position en direct
 let gameOver = false;
 let resultStr = "*";
@@ -65,6 +66,14 @@ let sfFailed = false;
 let botThinking = false;
 let botJobId = 0;
 let activeBotJob = null;
+
+function archiveCurrentGameIfEligible() {
+  if (history.length < 20) return;
+  savedGames.push({
+    pgn: buildPgn(),
+    isBot: mode === "bot",
+  });
+}
 
 function syncHeight() {
   requestAnimationFrame(() => setFrameHeight(boardSize + 108));
@@ -410,7 +419,6 @@ function updateStatus() {
   if (prevSettingsHidden !== started || prevStatusHidden !== hideStatus) {
     syncHeight();
   }
-  document.getElementById("statusBox").classList.toggle("hidden", !started && !botThinking);
 
   if (viewIdx < history.length) {
     const viewLbl = viewIdx === 0 ? "Début" : `Coup ${Math.ceil(viewIdx / 2)}`;
@@ -434,22 +442,38 @@ function updateStatus() {
     txt.textContent = `Aux ${turnLbl} de jouer${checkSuffix}`;
   }
 
-  const canEstimate = history.length >= 20;
-  document.getElementById("btnEstimate").disabled = !canEstimate;
   document.getElementById("btnResign").disabled = gameOver || history.length === 0;
   document.getElementById("plBtnFirst").disabled = viewIdx === 0;
   document.getElementById("plBtnPrev").disabled = viewIdx === 0;
   document.getElementById("plBtnNext").disabled = viewIdx >= history.length;
   document.getElementById("plBtnLast").disabled = viewIdx >= history.length;
 
+  const currentValid = history.length >= 20 ? 1 : 0;
+  const totalGames = savedGames.length + currentValid;
+  const estBtn = document.getElementById("btnEstimate");
+  estBtn.disabled = totalGames === 0;
+  estBtn.textContent =
+    totalGames > 1
+      ? `Prédire le classement Elo (${totalGames} parties)`
+      : "Prédire le classement Elo";
+
+  const seriesBar = document.getElementById("seriesBar");
+  seriesBar.classList.toggle("hidden", savedGames.length === 0);
+  if (savedGames.length > 0) {
+    const n = savedGames.length;
+    const suffix = currentValid ? " (+ partie en cours)" : "";
+    document.getElementById("seriesText").textContent =
+      `📁 ${n} partie${n > 1 ? "s" : ""} en mémoire${suffix}`;
+  }
+
   const hint = document.getElementById("estimateHint");
-  if (!canEstimate) {
+  if (totalGames === 0) {
     const rem = 10 - fullMoves;
     hint.textContent = `Encore ${rem} coup${rem > 1 ? "s" : ""} complet${rem > 1 ? "s" : ""} avant de pouvoir prédire l'Elo.`;
-  } else if (!gameOver && fullMoves < 20) {
-    hint.textContent = "Prédiction disponible (recommandé : ≥ 20 coups ou fin de partie pour plus de précision).";
+  } else if (totalGames === 1) {
+    hint.textContent = "1 partie prête (enchaînez 2 à 5 parties de même cadence pour affiner l'estimation).";
   } else {
-    hint.textContent = "Prêt pour l'analyse Stockfish et la prédiction CatBoost.";
+    hint.textContent = `${totalGames} parties prêtes pour l'analyse Stockfish et la prédiction CatBoost.`;
   }
 }
 
@@ -560,8 +584,6 @@ function checkGameEnd(lastColor) {
 
 function executeMove(fromSq, toSq, promotion, fromDrag) {
   if (!chess || gameOver) return false;
-  const prevWhiteClk = whiteClk;
-  const prevBlackClk = blackClk;
 
   let mv;
   try {
@@ -678,7 +700,6 @@ export function mountPlay(args, chessCtor) {
     document.getElementById("plBtnNext").onclick = () => goToView(viewIdx + 1, "forward");
     document.getElementById("plBtnLast").onclick = () => goToView(history.length, "none");
 
-    document.getElementById("btnNew").onclick = startNewGame;
     document.getElementById("btnResign").onclick = resignGame;
 
     bindSoundButton(document.getElementById("plBtnSound"));
@@ -707,12 +728,26 @@ export function mountPlay(args, chessCtor) {
       }
     };
 
+    document.getElementById("btnNew").onclick = () => {
+      archiveCurrentGameIfEligible();
+      startNewGame();
+    };
+
+    document.getElementById("btnClearSeries").onclick = () => {
+      savedGames = [];
+      updateStatus();
+      syncHeight();
+    };
+
     document.getElementById("btnEstimate").onclick = () => {
-      if (history.length < 20) return;
+      const pgns = savedGames.map((g) => g.pgn);
+      if (history.length >= 20) pgns.push(buildPgn());
+      if (!pgns.length) return;
+      const hasBotGame = mode === "bot" || savedGames.some((g) => g.isBot);
       sendToStreamlit("streamlit:setComponentValue", {
         value: {
-          pgn: buildPgn(),
-          main_player: mode === "bot" ? "Vous" : "Blancs",
+          pgn: pgns.join("\n\n"),
+          main_player: hasBotGame ? "Vous" : "Blancs",
           nonce: Date.now(),
         },
       });

@@ -526,7 +526,6 @@ let audioCtx = null;
 const decodedBuffers = new Map();
 let lastMoveSoundTs = 0;
 let activeMoveSource = null;
-let outcomeSoundTimer = null;
 
 function getAudioContext() {
   if (!audioCtx) {
