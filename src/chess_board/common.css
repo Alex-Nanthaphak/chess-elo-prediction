@@ -17,6 +17,16 @@ body { margin: 0; padding: 4px 0; background: transparent; color: #FAFAFA; overf
   display: flex; align-items: center; justify-content: center;
   font-size: 14px; font-weight: 700; color: #D1D5DB; flex-shrink: 0;
 }
+.p-avatar.side-white {
+  background: #F3F4F6;
+  color: #1A1D24;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.p-avatar.side-black {
+  background: #1C1F26;
+  color: #F3F4F6;
+  border-color: rgba(255, 255, 255, 0.16);
+}
 .p-info { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.15; }
 .p-head { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
 .p-name { font-size: 13.5px; font-weight: 700; color: #FAFAFA; overflow: hidden; text-overflow: ellipsis; }
@@ -144,7 +154,7 @@ body { margin: 0; padding: 4px 0; background: transparent; color: #FAFAFA; overf
 
 button {
   position: relative;
-  background: #2C2C2C; color: #E8E8E8;
+  background: #22262D; color: #E8E8E8;
   border: 1px solid rgba(255,255,255,0.14); border-radius: 8px;
   padding: 8px 12px; font-size: 13.5px; font-weight: 600;
   cursor: pointer; transition: background 0.15s, border-color 0.15s;
@@ -216,7 +226,7 @@ input[type="range"] { width: 100%; accent-color: #2E6F9E; cursor: pointer; margi
 
 .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .metric-box {
-  background: #222222; border: 1px solid rgba(255,255,255,0.14);
+  background: #1B1E23; border: 1px solid rgba(255,255,255,0.14);
   border-radius: 10px; padding: 10px 14px;
 }
 .metric-lbl { font-size: 13.5px; font-weight: 500; color: #D0D0D0; margin-bottom: 3px; }
@@ -244,14 +254,14 @@ input[type="range"] { width: 100%; accent-color: #2E6F9E; cursor: pointer; margi
 /* ---------------- Mode Jeu ---------------- */
 .panel { flex: 1; min-width: 270px; display: flex; flex-direction: column; gap: 12px; }
 .card {
-  background: #222222; border: 1px solid rgba(255,255,255,0.12);
+  background: #1B1E23; border: 1px solid rgba(255,255,255,0.12);
   border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
 }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field label { font-size: 12.5px; font-weight: 600; color: #C9D1D9; }
 select {
-  background: #2C2C2C; color: #FAFAFA;
+  background: #22262D; color: #FAFAFA;
   border: 1px solid rgba(255,255,255,0.16); border-radius: 7px;
   padding: 7px 10px; font-size: 13.5px; cursor: pointer; outline: none;
 }

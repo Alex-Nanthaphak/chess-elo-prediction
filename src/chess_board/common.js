@@ -223,7 +223,7 @@ export function renderPlayerBars({
     const initial = (meta.name || "?").trim().charAt(0).toUpperCase();
     const avatarHtml = meta.avatar
       ? `<img class="p-avatar" src="${meta.avatar}" alt="" />`
-      : `<div class="p-avatar">${initial}</div>`;
+      : `<div class="p-avatar side-${side}">${initial}</div>`;
     const eloHtml = meta.eloLabel ? `<span class="p-elo">${meta.eloLabel}</span>` : "";
 
     const capsHtml = caps.map((s, idx) => {

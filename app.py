@@ -417,7 +417,10 @@ if has_results:
                 styled_sub = (
                     sub.round({"Précision moy. (%)": 1, "ACPL moyen": 1})
                     .style.apply(highlight_main_player, axis=1, main_player=main_player)
-                    .set_properties(subset=["Elo prédit"], **{"font-weight": "bold"})
+                    .set_properties(
+                        subset=["Elo prédit"],
+                        **{"font-weight": "bold", "color": "#9ED16A"},
+                    )
                     .format({
                         "Elo prédit": "{:.0f}",
                         "Précision moy. (%)": "{:.1f}",
@@ -474,7 +477,7 @@ if has_results:
             )
             row_sel = df_profiles.iloc[selected_idx]
             profile_key = (row_sel["time_category"], row_sel["player_name"])
-            render_profile_metrics(row_sel)
+            render_profile_metrics(row_sel, df_games=res["df_games"])
 
             cache_key = ("profile_charts", profile_key)
             if cache_key not in plot_cache:
@@ -532,10 +535,19 @@ if has_results:
                 plot_cache[cache_key] = (fig_to_png(fig), base_elo, pred_elo)
 
             shap_png, base_elo, pred_elo = plot_cache[cache_key]
-            st.caption(
-                f"En partant de l'Elo moyen de référence en bas ($E[f(X)] = {base_elo}$), "
-                f"les barres rouges tirent l'Elo prédit vers le haut et les barres bleues le tirent vers le bas, "
-                f"jusqu'à la prédiction finale en haut ($f(x) = {pred_elo}$)."
+
+            st.markdown(
+                f"""
+                <div class="shap-legend">
+                  <span>Référence moyenne : <strong>{base_elo:.0f} Elo</strong></span>
+                  <span class="shap-sep">·</span>
+                  <span class="shap-pill shap-up">▲ Barres rouges : tirent l'Elo vers le haut</span>
+                  <span class="shap-pill shap-down">▼ Barres bleues : tirent l'Elo vers le bas</span>
+                  <span class="shap-sep">·</span>
+                  <span>Prédiction finale : <strong class="shap-final">{pred_elo:.0f} Elo</strong></span>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
 
             col_shap, _ = st.columns([2.2, 1])

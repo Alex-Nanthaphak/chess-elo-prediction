@@ -1,22 +1,65 @@
 :root {
-    --chess-green: #81B64C;
+    --surface-bg: #121417;
+    --surface-sidebar: #16191E;
+    --surface-card: #1B1E23;
+    --surface-input: #1A1D22;
+    --border-subtle: rgba(255, 255, 255, 0.09);
+    --border-hover: rgba(255, 255, 255, 0.22);
 }
+
+/* Typographie globale (sans écraser les polices d'icônes Material) */
+
 
 /* Masque les indications dans les champs texte */
 div[data-testid="InputInstructions"] {
     display: none !important;
 }
 
-
-/* Agrandit l'icône d'aide (?) du curseur Stockfish */
-section[data-testid="stSidebar"] [data-testid="stTooltipIcon"] svg,
-section[data-testid="stSidebar"] [data-testid="stTooltipHoverTarget"] svg {
-    width: 20px !important;
-    height: 20px !important;
+/* Infobulles transparentes au curseur */
+div[data-baseweb="tooltip"],
+div[data-testid="stTooltipContent"] {
+    pointer-events: none !important;
 }
 
+/* Conteneur principal */
+div[data-testid="stMainBlockContainer"],
+.block-container {
+    padding-top: 3rem !important;
+    max-width: 1320px;
+}
 
-/* Supprime la barre glissante native (BaseWeb + React Aria) et la ligne fine grise */
+/* Hauteur minimale uniforme pour les onglets de résultats */
+div[data-testid="stTabs"] [role="tabpanel"] {
+    min-height: 640px;
+}
+/* Conserve une hauteur compacte pour les onglets d'import dans l'expander */
+div[data-testid="stExpander"] div[data-testid="stTabs"] [role="tabpanel"] {
+    min-height: 0;
+}
+
+h1 {
+    padding-top: 0 !important;
+    margin-top: 0 !important;
+    letter-spacing: -0.02em;
+}
+
+hr {
+    margin: 0.9rem 0 !important;
+    border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* ---------------- Barre latérale ---------------- */
+[data-testid="stSidebar"] {
+    background-color: var(--surface-sidebar) !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+section[data-testid="stSidebar"] [data-testid="stTooltipIcon"] svg,
+section[data-testid="stSidebar"] [data-testid="stTooltipHoverTarget"] svg {
+    width: 18px !important;
+    height: 18px !important;
+}
+
+/* ---------------- Onglets modernes (segmented control) ---------------- */
 [data-baseweb="tab-highlight"],
 [data-baseweb="tab-border"],
 div[data-testid="stTabs"] .react-aria-SelectionIndicator,
@@ -24,165 +67,146 @@ div[data-testid="stTabs"] [role="tablist"] > div:not([role="tab"]):not(:has([rol
     display: none !important;
 }
 
-
-/* Onglets style Chess.com (sans boutons pleins, barre verte 4 px) */
+div[data-testid="stTabs"] [role="tablist"] {
+    gap: 6px;
+    background: var(--surface-input);
+    padding: 5px;
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+    width: fit-content;
+    margin-bottom: 10px;
+}
 div[data-testid="stTabs"] [role="tab"] {
+    height: 36px !important;
+    padding: 0 16px !important;
     border: none !important;
-    border-radius: 0 !important;
+    border-radius: 8px !important;
     background-color: transparent !important;
-    padding: 8px 4px 10px 4px !important;
-    border-bottom: 4px solid transparent !important;
-    color: #A7A6A2 !important;
+    color: #9CA3AF !important;
+    transition: background 0.15s ease, color 0.15s ease;
 }
 div[data-testid="stTabs"] [role="tab"] * {
-    color: #A7A6A2 !important;
+    color: #9CA3AF !important;
+    font-size: 0.86rem !important;
     font-weight: 600 !important;
+}
+div[data-testid="stTabs"] [role="tab"]:hover {
+    background-color: rgba(255, 255, 255, 0.05) !important;
 }
 div[data-testid="stTabs"] [role="tab"]:hover,
 div[data-testid="stTabs"] [role="tab"]:hover * {
-    color: #FFFFFF !important;
+    color: #F3F4F6 !important;
 }
 div[data-testid="stTabs"] [role="tab"][aria-selected="true"] {
-    border-bottom: 4px solid var(--chess-green) !important;
-    color: #FFFFFF !important;
+    background-color: rgba(129, 182, 76, 0.18) !important;
+    box-shadow: inset 0 0 0 1px rgba(129, 182, 76, 0.42);
 }
+div[data-testid="stTabs"] [role="tab"][aria-selected="true"],
 div[data-testid="stTabs"] [role="tab"][aria-selected="true"] * {
-    color: #FFFFFF !important;
+    color: #D9F2BC !important;
 }
 
-
-/* Zone de dépôt : pointillés longs */
-[data-testid="stFileUploaderDropzone"] {
-    border: none !important;
+/* ---------------- Boutons ---------------- */
+.stButton > button,
+.stFormSubmitButton > button,
+[data-testid="stLinkButton"] a {
     border-radius: 10px !important;
-    background-image: url("data:image/svg+xml,%3csvg width='100%25' height='100%25' xmlns='http://www.w3.org/2000/svg'%3e%3crect width='100%25' height='100%25' fill='none' rx='10' ry='10' stroke='rgba(255,255,255,0.45)' stroke-width='3' stroke-dasharray='10%2c 7' stroke-linecap='round'/%3e%3c/svg%3e") !important;
-}
-
-
-/* Bouton principal "Prédire le classement Elo" : bleu plein quand actif */
-button[data-testid="stBaseButton-primary"]:not(:disabled),
-button[data-testid="baseButton-primary"]:not(:disabled) {
-    background-color: #2E6F9E !important;
-    border-color: #2E6F9E !important;
-    color: #FFFFFF !important;
-}
-button[data-testid="stBaseButton-primary"]:not(:disabled):hover,
-button[data-testid="baseButton-primary"]:not(:disabled):hover {
-    background-color: #24587D !important;
-    border-color: #24587D !important;
-}
-
-
-/* Bouton "Tester avec un exemple" : contour bleu */
-div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="stBaseButton-secondary"],
-div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="baseButton-secondary"] {
-    border: 1.5px solid #3B82F6 !important;
-    color: #60A5FA !important;
-    background-color: rgba(59, 130, 246, 0.08) !important;
-}
-div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="stBaseButton-secondary"]:hover,
-div[data-testid="stExpander"] div[data-testid="stHorizontalBlock"] button[data-testid="baseButton-secondary"]:hover {
-    background-color: rgba(59, 130, 246, 0.18) !important;
-    border-color: #60A5FA !important;
-}
-
-/* Rend les infobulles transparentes au curseur */
-div[data-baseweb="tooltip"],
-div[data-testid="stTooltipContent"] {
-    pointer-events: none !important;
-}
-
-/* Bouton "Prédire le classement Elo" (vert plus sombre, identique dans les 3 onglets) */
-div[class*="st-key-run_"] button {
-    background-color: #4E7F29 !important;
-    border-color: #5E9633 !important;
-    color: #FAFAFA !important;
     font-weight: 600 !important;
+    font-size: 0.875rem !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    background-color: #22262D !important;
+    color: #F3F4F6 !important;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
 }
-div[class*="st-key-run_"] button:hover {
-    background-color: #5C9432 !important;
-    border-color: #70B03F !important;
+.stButton > button:hover:not(:disabled),
+.stFormSubmitButton > button:hover:not(:disabled),
+[data-testid="stLinkButton"] a:hover {
+    background-color: #2B3039 !important;
+    border-color: var(--border-hover) !important;
+    color: #FFFFFF !important;
+    transform: translateY(-1px);
+}
+
+/* Bouton principal "Prédire le classement Elo" */
+div[class*="st-key-run_"] button {
+    background: linear-gradient(180deg, #629932 0%, #4E7F29 100%) !important;
+    border: 1px solid #75B340 !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 4px 14px rgba(98, 153, 50, 0.25);
+}
+div[class*="st-key-run_"] button:hover:not(:disabled) {
+    background: linear-gradient(180deg, #6FA83C 0%, #588D2F 100%) !important;
+    border-color: #87C94E !important;
     color: #FFFFFF !important;
 }
 div[class*="st-key-run_"] button:active,
 div[class*="st-key-run_"] button:focus {
-    background-color: #3F6820 !important;
+    background: #3F6820 !important;
     border-color: #5E9633 !important;
-    color: #FFFFFF !important;
+    transform: translateY(0);
 }
 
-/* Bouton "Tester avec un exemple" (gris neutre, identique dans les 3 onglets) */
+/* Bouton "Tester avec un exemple" */
 div[class*="st-key-demo_"] button {
-    background-color: #262626 !important;
-    border-color: rgba(255, 255, 255, 0.18) !important;
-    color: #FAFAFA !important;
+    background-color: #22262D !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    color: #E5E7EB !important;
 }
-div[class*="st-key-demo_"] button:hover {
-    background-color: #333333 !important;
-    border-color: rgba(255, 255, 255, 0.32) !important;
-    color: #FFFFFF !important;
-}
-div[class*="st-key-demo_"] button:active,
-div[class*="st-key-demo_"] button:focus {
-    background-color: #1F1F1F !important;
-    border-color: rgba(255, 255, 255, 0.25) !important;
+div[class*="st-key-demo_"] button:hover:not(:disabled) {
+    background-color: #2B3039 !important;
+    border-color: rgba(255, 255, 255, 0.28) !important;
     color: #FFFFFF !important;
 }
 
-
-/* Infobulles instantanées (remplace le délai JS de Streamlit) */
-div[class*="st-key-tip_"] button {
-    position: relative;
-    overflow: visible !important;
+/* ---------------- Champs, menus, zone de dépôt, expanders, tableaux ---------------- */
+[data-baseweb="select"] > div,
+.stTextInput > div > div,
+.stTextArea > div > div,
+.stNumberInput > div > div {
+    background-color: var(--surface-input) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-radius: 10px !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-div[class*="st-key-tip_"] button::after {
-    position: absolute;
-    bottom: calc(100% + 7px);
-    left: 50%;
-    transform: translateX(-50%);
-    background: #111318;
-    color: #F3F4F6;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 6px;
-    padding: 4px 9px;
-    font-size: 0.78rem;
-    font-weight: 500;
-    white-space: nowrap;
-    pointer-events: none;
-    opacity: 0;
-    z-index: 999;
-    transition: opacity 0ms;
-}
-div[class*="st-key-tip_"] button:hover:not(:disabled)::after {
-    opacity: 1;
-    transition: opacity 80ms ease 30ms;
+[data-baseweb="select"] > div:focus-within,
+.stTextInput > div > div:focus-within,
+.stTextArea > div > div:focus-within,
+.stNumberInput > div > div:focus-within {
+    border-color: rgba(129, 182, 76, 0.70) !important;
+    box-shadow: 0 0 0 3px rgba(129, 182, 76, 0.14) !important;
 }
 
-.st-key-tip_prev button::after    { content: "Coup précédent"; }
-.st-key-tip_next button::after    { content: "Coup suivant"; }
-.st-key-tip_inacc button::after   { content: "Aller à la prochaine imprécision"; }
-.st-key-tip_mistake button::after { content: "Aller à la prochaine erreur"; }
-.st-key-tip_blunder button::after { content: "Aller à la prochaine gaffe"; }
-
-
-/* Réduit l'espace vide sous le bandeau supérieur (Deploy) */
-div[data-testid="stMainBlockContainer"],
-.block-container {
-    padding-top: 2.2rem !important;
+[data-testid="stFileUploaderDropzone"] {
+    background-color: #16191E !important;
+    border: none !important;
+    border-radius: 12px !important;
+    background-image: url("data:image/svg+xml,%3csvg width='100%25' height='100%25' xmlns='http://www.w3.org/2000/svg'%3e%3crect width='100%25' height='100%25' fill='none' rx='12' ry='12' stroke='rgba(255,255,255,0.28)' stroke-width='2' stroke-dasharray='10%2c 7' stroke-linecap='round'/%3e%3c/svg%3e") !important;
 }
 
-/* Supprime la marge interne supplémentaire du titre principal */
-h1 {
-    padding-top: 0 !important;
-    margin-top: 0 !important;
+[data-testid="stExpander"] {
+    background: #181B20 !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: 12px !important;
+    overflow: hidden;
+}
+[data-testid="stExpander"] summary {
+    padding: 12px 16px !important;
+    font-weight: 600 !important;
 }
 
-/* Resserre l'espace vertical autour de st.divider() */
-hr {
-    margin: 0.9rem 0 !important;
+[data-testid="stDataFrame"] {
+    border-radius: 12px !important;
+    overflow: hidden;
+    border: 1px solid var(--border-subtle) !important;
 }
 
+/* Image SHAP (assortie aux cartes) */
+[data-testid="stImage"] img {
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+}
 
+/* ---------------- En-tête, badges et labels ---------------- */
 .app-title {
     display: flex;
     align-items: center;
@@ -203,19 +227,21 @@ hr {
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 0.88rem;
-    color: #C8D1C4;
-    background: rgba(129, 182, 76, 0.12);
-    border: 1px solid rgba(129, 182, 76, 0.35);
-    border-radius: 8px;
-    padding: 6px 12px;
-    margin: 4px 0 12px 0;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: #C8D9BE;
+    background: rgba(129, 182, 76, 0.11);
+    border: 1px solid rgba(129, 182, 76, 0.32);
+    border-radius: 9px;
+    padding: 7px 12px;
+    margin: 6px 0 14px 0;
 }
 .sf-badge-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background-color: #81B64C;
+    box-shadow: 0 0 8px rgba(129, 182, 76, 0.75);
     display: inline-block;
 }
 
@@ -230,9 +256,10 @@ hr {
 .profile-header h3 {
     margin: 0;
     padding: 0;
+    font-weight: 700;
 }
 .rel-badge {
-    font-size: 0.84rem;
+    font-size: 0.82rem;
     font-weight: 600;
     background: rgba(255, 255, 255, 0.04);
     border-radius: 999px;
@@ -240,9 +267,57 @@ hr {
     border: 1px solid transparent;
 }
 
+/* ---------------- Cartes métriques (Elo, Précision, ACPL) ---------------- */
+.metrics-spacer {
+    height: 16px;
+}
+.metric-card {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    padding: 14px 18px;
+    min-height: 116px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+.metric-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #9CA3AF;
+    margin-bottom: 6px;
+}
+.metric-card-val {
+    font-size: 30px;
+    font-weight: 700;
+    color: #F3F4F6;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+}
+.metric-card-hero {
+    background: var(--surface-card);
+    border: 1px solid rgba(129, 182, 76, 0.55);
+    box-shadow: none;
+}
+.metric-card-hero .metric-card-val {
+    font-size: 30px;
+    font-weight: 800;
+    color: #9ED16A;
+}
+.metric-sub {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #9CA3AF;
+}
+
+/* ---------------- Graphiques & carte de profil /99 ---------------- */
 .chart-card {
-    background: #222222;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
     border-radius: 12px;
     padding: 10px 12px;
     height: 340px;
@@ -258,8 +333,8 @@ hr {
 }
 
 .fut-card {
-    background: #222222;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
     border-radius: 12px;
     padding: 14px 18px;
     color: #E0E0E0;
@@ -273,11 +348,11 @@ hr {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     padding-bottom: 8px;
 }
 .fut-subtitle {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: #9CA3AF;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -285,17 +360,17 @@ hr {
 .fut-overall {
     font-size: 1.65rem;
     font-weight: 800;
-    color: #81B64C;
+    color: #9ED16A;
     line-height: 1.1;
 }
 .fut-overall span {
     font-size: 0.9rem;
     font-weight: 600;
-    color: #A7A6A2;
+    color: #9CA3AF;
 }
 .fut-cadence {
     font-size: 0.85rem;
-    color: #A7A6A2;
+    color: #9CA3AF;
 }
 .fut-stat {
     margin-bottom: 7px;
@@ -304,6 +379,7 @@ hr {
     margin-bottom: 0;
 }
 .fut-stat-row {
+    position: relative;
     display: flex;
     justify-content: space-between;
     font-size: 0.84rem;
@@ -335,61 +411,43 @@ hr {
     border-radius: 999px;
 }
 
-.board-wrapper {
+/* ---------------- Bandeau SHAP ---------------- */
+.shap-legend {
     display: flex;
-    align-items: stretch;
-    justify-content: center;
-    gap: 10px;
-}
-.eval-bar {
-    width: 34px;
-    border-radius: 6px;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    position: relative;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    flex-shrink: 0;
-}
-.eval-fill-white {
-    background: #ECECEC;
-    transition: height 0.2s ease;
-}
-.eval-fill-black {
-    background: #2B2F3A;
-    transition: height 0.2s ease;
-}
-.eval-score {
-    position: absolute;
-    left: 0;
-    right: 0;
-    text-align: center;
-    font-size: 0.66rem;
-    font-weight: 700;
-    line-height: 1;
-    pointer-events: none;
-}
-.eval-score-top {
-    top: 5px;
-}
-.eval-score-bottom {
-    bottom: 5px;
-}
-
-.move-banner {
-    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    min-height: 44px;
-    padding: 8px 14px;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    font-size: 0.92rem;
+    gap: 10px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-radius: 10px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    font-size: 13.5px;
+    color: #D1D5DB;
+}
+.shap-legend strong { color: #FAFAFA; font-weight: 700; }
+.shap-final { color: #9ED16A !important; font-size: 14.5px; }
+.shap-sep { color: #525866; }
+.shap-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12.5px;
     font-weight: 600;
-    margin: 8px 0 10px 0;
-    box-sizing: border-box;
+}
+.shap-up {
+    color: #FF6B93;
+    background: rgba(255, 0, 81, 0.14);
+    border: 1px solid rgba(255, 0, 81, 0.35);
+}
+.shap-down {
+    color: #60B5FF;
+    background: rgba(0, 139, 251, 0.14);
+    border: 1px solid rgba(0, 139, 251, 0.35);
 }
 
+/* ---------------- Tooltips personnalisés (curseur & carte /99) ---------------- */
 .tip-wrap {
     position: relative;
     display: flex;
@@ -419,7 +477,7 @@ hr {
     width: max-content;
     max-width: 100%;
     background: #111318;
-    border-color: #A8A8A8; color: #A8A8A8;
+    color: #F3F4F6;
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 6px;
     padding: 6px 10px;
@@ -443,36 +501,6 @@ hr {
     margin-bottom: 6px;
 }
 
-.metrics-spacer {
-    height: 16px;
-}
-.metric-card {
-    background: #222222;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 10px;
-    padding: 10px 14px;
-    margin-bottom: 6px;
-}
-.metric-card-label {
-    font-size: 0.88rem;
-    font-weight: 500;
-    color: #D0D0D0;
-    margin-bottom: 3px;
-}
-.metric-card-value {
-    font-size: 1.6rem;
-    font-weight: 700;
-    color: #FAFAFA;
-    line-height: 1.2;
-}
-
-.fut-stat-row {
-    position: relative;
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.84rem;
-    margin-bottom: 3px;
-}
 .fut-tip {
     display: inline-flex;
     align-items: center;
@@ -505,29 +533,3 @@ hr {
     opacity: 1;
     transition: opacity 80ms ease 50ms;
 }
-
-.outcome-pill {{
-   padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
-   color: #E5E7EB; background: rgba(255,255,255,0.06);
-   border: 1px solid rgba(255,255,255,0.14);
- }}
-
-.board-col {{ display: flex; flex-direction: column; gap: 6px; }}
-    .eval-bar {{ margin-top: 42px; }}
-    .player-bar {{
-      height: 36px; display: flex; align-items: center; gap: 8px;
-      width: {board_size}px; overflow: hidden;
-    }}
-    .p-avatar {{
-      width: 32px; height: 32px; border-radius: 5px; object-fit: cover;
-      background: #2C2C2C; border: 1px solid rgba(255,255,255,0.14);
-      display: flex; align-items: center; justify-content: center;
-      font-size: 13px; font-weight: 700; color: #D1D5DB; flex-shrink: 0;
-    }}
-    .p-info {{ display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }}
-    .p-head {{ display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }}
-    .p-name {{ font-size: 13.5px; font-weight: 700; color: #FAFAFA; overflow: hidden; text-overflow: ellipsis; }}
-    .p-elo {{ font-size: 12px; color: #9CA3AF; }}
-    .p-cap {{ display: flex; align-items: center; gap: 1px; height: 15px; margin-top: 2px; }}
-    .p-cap img {{ width: 14px; height: 14px; margin-right: -3px; opacity: 0.92; }}
-    .p-adv {{ font-size: 11.5px; font-weight: 700; color: #D1D5DB; margin-left: 7px; }}

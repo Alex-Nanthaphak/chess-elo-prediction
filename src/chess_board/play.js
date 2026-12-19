@@ -471,7 +471,7 @@ function updateStatus() {
     const rem = 10 - fullMoves;
     hint.textContent = `Encore ${rem} coup${rem > 1 ? "s" : ""} complet${rem > 1 ? "s" : ""} avant de pouvoir prédire l'Elo.`;
   } else if (totalGames === 1) {
-    hint.textContent = "1 partie prête (enchaînez 2 à 5 parties de même cadence pour affiner l'estimation).";
+    hint.textContent = "1 partie prête (enchaînez 2 à 5 parties de même cadence pour affiner la prédiction).";
   } else {
     hint.textContent = `${totalGames} parties prêtes pour l'analyse Stockfish et la prédiction CatBoost.`;
   }

@@ -24,7 +24,7 @@ CADENCE_ICONS = {
     "Classique": "⏳",
 }
 
-CHART_BG = "#222222"
+CHART_BG = "#1B1E23"
 TEXT_COLOR = "#E0E0E0"
 MUTED_COLOR = "#8B949E"
 
@@ -180,21 +180,31 @@ def render_tooltip_label(label: str, tooltip: str) -> None:
     )
 
 
-def render_metric_card(label: str, value: str, tooltip: str | None = None) -> None:
-    """Affiche un cadre métrique compact avec infobulle CSS instantanée optionnelle."""
-    tip_html = f'<span class="tip-icon" data-tip="{tooltip}">?</span>' if tooltip else ""
+def render_metric_card(
+    label: str,
+    value: str,
+    tooltip: str | None = None,
+    subtext: str | None = None,
+    highlight: bool = False,
+) -> None:
+    tip_html = f'<span class="metric-tip" title="{tooltip}">?</span>' if tooltip else ""
+    sub_html = f'<div class="metric-sub">{subtext}</div>' if subtext else ""
+    cls = "metric-card metric-card-hero" if highlight else "metric-card"
     st.markdown(
-        f'<div class="metric-card">'
-        f'  <div class="tip-wrap metric-card-label">'
-        f'    <span>{label}</span>{tip_html}'
-        f'  </div>'
-        f'  <div class="metric-card-value">{value}</div>'
+        f'<div class="{cls}">'
+        f'<div class="metric-card-head"><span>{label}</span>{tip_html}</div>'
+        f'<div class="metric-card-val">{value}</div>'
+        f'{sub_html}'
         f'</div>',
         unsafe_allow_html=True,
     )
 
 
-def render_profile_metrics(row_sel: pd.Series, show_cards: bool = True) -> None:
+def render_profile_metrics(
+    row_sel: pd.Series,
+    show_cards: bool = True,
+    df_games: pd.DataFrame | None = None,
+) -> None:
     rel_label, margin, rel_color = estimate_reliability(row_sel)
     elo = int(row_sel["Elo prédit"])
 
@@ -202,7 +212,7 @@ def render_profile_metrics(row_sel: pd.Series, show_cards: bool = True) -> None:
         f'<div class="profile-header">'
         f'<h3>{row_sel["player_name"]}</h3>'
         f'<span class="rel-badge" style="color:{rel_color}; border-color:{rel_color}55;">'
-        f'● {rel_label} (± {margin} Elo)</span>'
+        f'● {rel_label}</span>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -210,17 +220,52 @@ def render_profile_metrics(row_sel: pd.Series, show_cards: bool = True) -> None:
     if not show_cards:
         return
 
+    n_g = int(row_sel["n_games"])
+    acpl_mean = float(row_sel["acpl_mean"])
+    pions = round(acpl_mean / 100.0, 2)
+    pion_lbl = "pions perdus" if pions >= 2.0 else "pion perdu"
+    acpl_sub = f"≈ {pions:.2f} {pion_lbl} par coup"
+
+    player_games = None
+    if df_games is not None and not df_games.empty:
+        player_games = df_games[
+            (df_games["player_name"] == row_sel["player_name"])
+            & (df_games["time_category"] == row_sel["time_category"])
+        ]
+
+    acc_sub = None
+    if player_games is not None and not player_games.empty:
+        if acc_sub is None and "total_plies" in player_games.columns:
+            # Les Blancs jouent (ply + 1) // 2 coups, les Noirs ply // 2 coups
+            is_white = (player_games["color"] == "Blancs").astype(int) if "color" in player_games.columns else 0
+            n_moves = int(((player_games["total_plies"] + is_white) // 2).sum())
+            coup_lbl = "coups joués" if n_moves > 1 else "coup joué"
+            acc_sub = f"Sur {n_moves} {coup_lbl}"
+
+    if acc_sub is None:
+        part_lbl = "parties analysées" if n_g > 1 else "partie analysée"
+        acc_sub = f"Sur {n_g} {part_lbl}"
+
     m1, m2, m3 = st.columns(3)
     with m1:
         render_metric_card(
             "Elo prédit",
             f"{elo}",
-            tooltip=f"Fourchette indicative : {elo - margin} – {elo + margin} Elo.",
+            subtext=f"Fourchette indicative : {elo - margin} – {elo + margin}",
+            highlight=True,
         )
     with m2:
-        render_metric_card("Précision moyenne", f"{row_sel['accuracy_pct_mean']:.1f} %")
+        render_metric_card(
+            "Précision moyenne",
+            f"{row_sel['accuracy_pct_mean']:.1f} %",
+            subtext=acc_sub,
+        )
     with m3:
-        render_metric_card("ACPL moyen", f"{row_sel['acpl_mean']:.1f}")
+        render_metric_card(
+            "ACPL moyen",
+            f"{acpl_mean:.1f}",
+            subtext=acpl_sub,
+        )
 
     st.markdown('<div class="metrics-spacer"></div>', unsafe_allow_html=True)
 
