@@ -98,10 +98,6 @@ def compute_lichess_game_accuracy(
     return result
 
 
-def count_material(board: chess.Board, color: bool) -> int:
-    return sum(len(board.pieces(pt, color)) * v for pt, v in PIECE_VALUES.items())
-
-
 def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_elo: bool = True, default_classical: bool = False):
     """Extrait les variables tabulaires d'une partie pour les Blancs et les Noirs."""
     h = game.headers
@@ -127,7 +123,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
     for c in (chess.WHITE, chess.BLACK):
         stats[c] = {
             "cpls": [], "open": [], "mid": [], "end": [],
-            "win": [], "evals": [], "times": [], "open_t": [],
+            "win": [], "times": [], "open_t": [], "recap_times": [],
             "blunders": 0, "mistakes": 0, "inacc": 0, "trouble": 0,
             "did_castle": 0, "last_clk": float(base_t),
         }
@@ -138,6 +134,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
     move_accs_all: list[tuple[bool, float]] = []
     ply = 0
     eval_count = 0
+    prev_capture_sq: int | None = None
 
     for node in game.mainline():
         move = node.move
@@ -147,6 +144,10 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
 
         if board.is_castling(move):
             s["did_castle"] = 1
+
+        is_capture = board.is_capture(move)
+        is_recapture = is_capture and (prev_capture_sq is not None) and (move.to_square == prev_capture_sq)
+
         board.push(move)
 
         ev = node.eval()
@@ -154,7 +155,6 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             eval_count += 1
             curr_eval = float(np.clip(ev.white().score(mate_score=1000), -1000, 1000))
             curr_win_w = cp_to_win_pct(curr_eval)
-            s["evals"].append(curr_eval)
             win_pcts_white.append(curr_win_w)
 
             sign = 1.0 if turn == chess.WHITE else -1.0
@@ -188,8 +188,12 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
                 s["times"].append(spent)
                 if ply <= 20:
                     s["open_t"].append(spent)
+                if is_recapture:
+                    s["recap_times"].append(spent)
             s["trouble"] += clk < min(10.0, 0.1 * base_t)
             s["last_clk"] = clk
+
+        prev_capture_sq = move.to_square if is_capture else None
 
     if ply < MIN_PLIES or eval_count < ply * 0.7:
         return None
@@ -205,14 +209,29 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
     else:
         term = "Abandon"
 
-    mat = {c: count_material(board, c) for c in (chess.WHITE, chess.BLACK)}
     game_accs = compute_lichess_game_accuracy(win_pcts_white, move_accs_all)
+
+    if len(win_pcts_white) > 2:
+        w_arr = np.asarray(win_pcts_white, dtype=float)
+        total_var = float(np.sum(np.abs(np.diff(w_arr))))
+        net_change = float(abs(w_arr[-1] - w_arr[0]))
+        true_volatility = (total_var - net_change) / (len(w_arr) - 1)
+    else:
+        true_volatility = np.nan
 
     rows = []
     for c in (chess.WHITE, chess.BLACK):
         s = stats[c]
         n_m = max(1, (ply + int(c)) // 2)
         n_e = max(1, len(s["cpls"]))
+        avg_t = mean_nan(s["times"])
+        recap_t = mean_nan(s["recap_times"])
+        recap_ratio = (
+            recap_t / avg_t
+            if (pd.notna(recap_t) and pd.notna(avg_t) and avg_t > 0)
+            else np.nan
+        )
+
         rows.append({
             "game_id": game_id,
             "color": "Blancs" if c == chess.WHITE else "Noirs",
@@ -225,7 +244,6 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "termination_type": term,
             "eco_code": h.get("ECO", "Unknown"),
             "total_plies": ply,
-            "mat_end_diff": mat[c] - mat[not c],
             "did_castle": s["did_castle"],
             "acpl": mean_nan(s["cpls"]),
             "acpl_opening": mean_nan(s["open"]),
@@ -237,10 +255,11 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "blunder_rate": s["blunders"] / n_e,
             "mistake_rate": s["mistakes"] / n_e,
             "inaccuracy_rate": s["inacc"] / n_e,
-            "eval_volatility": float(np.std(s["evals"])) if len(s["evals"]) > 1 else np.nan,
+            "eval_volatility": true_volatility,
             "avg_time_per_move": mean_nan(s["times"]),
             "std_time_per_move": float(np.std(s["times"])) if s["times"] else np.nan,
             "opening_time_avg": mean_nan(s["open_t"]),
+            "recapture_time_ratio": recap_ratio,
             "time_trouble_rate": (s["trouble"] / n_m) if s["times"] else np.nan,
             "final_clock_ratio": (s["last_clk"] / base_t) if s["times"] and base_t > 0 else np.nan,
         })
@@ -250,11 +269,10 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
 def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = True) -> pd.DataFrame:
     """Agrège les statistiques de plusieurs parties par profil (player_name, time_category)."""
     num_cols = [
-        "base_time", "increment", "total_plies", "mat_end_diff",
-        "did_castle", "acpl", "acpl_opening", "acpl_middlegame",
+        "base_time", "increment", "did_castle", "acpl", "acpl_opening", "acpl_middlegame",
         "acpl_endgame", "cpl_std", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
         "mistake_rate", "inaccuracy_rate", "eval_volatility", "avg_time_per_move",
-        "std_time_per_move", "opening_time_avg", "time_trouble_rate", "final_clock_ratio",
+        "std_time_per_move", "opening_time_avg", "recapture_time_ratio", "time_trouble_rate", "final_clock_ratio",
     ]
     num_cols = [c for c in num_cols if c in df_games.columns]
     std_cols = [c for c in KEY_STD_COLS if c in df_games.columns]
