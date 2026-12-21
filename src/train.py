@@ -1,6 +1,7 @@
 import argparse
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import joblib
@@ -32,7 +33,6 @@ from src.config import (
     MODEL_PATH,
     SEED,
 )
-from src.data_loader import load_or_collect_dataset
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 MLFLOW_EXPERIMENT = "chess-elo-prediction"
@@ -230,11 +230,16 @@ def train_and_save_final_model(
     return final_pipeline
 
 
-def main(n_trials: int = 25, skip_cv: bool = False):
+def main(n_trials: int = 25, skip_cv: bool = False, dataset_path: Path | str = DATASET_PATH, model_path: Path | str = MODEL_PATH):
     np.random.seed(SEED)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
 
-    df = load_or_collect_dataset(DATASET_PATH)
+    dataset_path = Path(dataset_path)
+    if not dataset_path.exists():
+        raise FileNotFoundError(
+            f"Dataset introuvable : {dataset_path}. Lancez d'abord `python -m src.data_loader`."
+        )
+    df = pd.read_parquet(dataset_path)
     X_train, X_test, y_train, y_test, groups_train, feature_cols = split_dataset(df)
 
     print(f"Dataset chargé : {len(df)} profils ({len(X_train)} train / {len(X_test)} test)")
@@ -254,9 +259,8 @@ def main(n_trials: int = 25, skip_cv: bool = False):
     print(metrics_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
     mae_cadence, mae_elo = print_error_breakdowns(eval_df)
 
-    final_pipeline = train_and_save_final_model(df, best_pipeline, feature_cols, MODEL_PATH)
+    final_pipeline = train_and_save_final_model(df, best_pipeline, feature_cols, model_path=model_path)
 
-    # Enregistrement complet du modèle final dans MLflow
     with mlflow.start_run(run_name="catboost_final"):
         mlflow.set_tag("stage", "final_model")
         mlflow.log_params({
@@ -281,7 +285,6 @@ def main(n_trials: int = 25, skip_cv: bool = False):
             cad_key = re.sub(r"[^a-zA-Z0-9_-]", "_", str(row["Cadence"]).lower())
             mlflow.log_metric(f"test_mae_{cad_key}", float(row["MAE (Elo)"]))
 
-        # Artefacts : métadonnées JSON et rapports d'erreurs CSV
         mlflow.log_dict(
             {"features": feature_cols, "best_params": study.best_params},
             "model_metadata.json",
@@ -296,10 +299,16 @@ def main(n_trials: int = 25, skip_cv: bool = False):
                 reports.append(("cv_comparison.csv", cv_df))
             for filename, report_df in reports:
                 path = tmp / filename
-                report_df.to_csv(path, index=False)
+                csv_df = report_df.copy()
+                csv_df.columns = [
+                    unicodedata.normalize("NFKD", str(c).replace("²", "2"))
+                    .encode("ascii", "ignore")
+                    .decode("ascii")
+                    for c in csv_df.columns
+                ]
+                csv_df.to_csv(path, index=False, encoding="utf-8-sig")
                 mlflow.log_artifact(str(path), artifact_path="reports")
 
-        # Pipeline complet + schéma d'entrée/sortie (signature)
         sample_X = df[feature_cols].head(5)
         signature = infer_signature(sample_X, final_pipeline.predict(sample_X))
         mlflow.sklearn.log_model(
@@ -309,12 +318,14 @@ def main(n_trials: int = 25, skip_cv: bool = False):
             serialization_format="cloudpickle",
         )
 
-    print(f"\nModèle final sauvegardé dans : {MODEL_PATH}")
+    print(f"\nModèle final sauvegardé dans : {model_path}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Entraînement du modèle de prédiction Elo Lichess.")
     parser.add_argument("--n-trials", type=int, default=25, help="Nombre d'essais Optuna (défaut : 25)")
     parser.add_argument("--skip-cv", action="store_true", help="Ignore la comparaison CV des 5 modèles")
+    parser.add_argument("--dataset", default=str(DATASET_PATH), help="Chemin du dataset .parquet")
+    parser.add_argument("--model", default=str(MODEL_PATH), help="Chemin de sortie du modèle .joblib")
     args = parser.parse_args()
-    main(n_trials=args.n_trials, skip_cv=args.skip_cv)
+    main(n_trials=args.n_trials, skip_cv=args.skip_cv, dataset_path=args.dataset, model_path=args.model)
