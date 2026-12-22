@@ -106,6 +106,10 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
 
     elos = {chess.WHITE: None, chess.BLACK: None}
     if require_elo:
+        if h.get("WhiteTitle") == "BOT" or h.get("BlackTitle") == "BOT":
+            return None
+        if "rules infraction" in h.get("Termination", "").lower():
+            return None
         try:
             elos = {chess.WHITE: int(h["WhiteElo"]), chess.BLACK: int(h["BlackElo"])}
         except (KeyError, ValueError):
