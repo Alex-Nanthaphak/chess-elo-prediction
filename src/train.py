@@ -56,6 +56,25 @@ def split_dataset(df: pd.DataFrame, test_size: float = 0.2, seed: int = SEED):
     )
 
 
+ELO_BINS = [0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 3500]
+ELO_LABELS = ["<1000", "1000-1200", "1200-1400", "1400-1600", "1600-1800", "1800-2000", "2000-2200", "2200+"]
+
+
+def compute_elo_weights(
+    y: np.ndarray,
+    alpha: float = 0.5,
+    clip_range: tuple[float, float] = (0.5, 2.5),
+) -> np.ndarray:
+    """Calcule des poids doux (1 / n^alpha) par tranche d'Elo, normalisés à moyenne 1."""
+    if alpha <= 0.0:
+        return np.ones(len(y), dtype=float)
+    band_ids = pd.cut(y, bins=ELO_BINS, labels=False, right=False)
+    counts = pd.Series(band_ids).value_counts()
+    raw = np.array([1.0 / (counts[b] ** alpha) for b in band_ids], dtype=float)
+    weights = raw / raw.mean()
+    return np.clip(weights, clip_range[0], clip_range[1])
+
+
 def build_preprocessor(feature_cols: list[str], scale: bool = False, seed: int = SEED) -> ColumnTransformer:
     num_cols = [c for c in feature_cols if c not in LOW_CARD_CAT + HIGH_CARD_CAT]
     if scale:
@@ -84,22 +103,35 @@ def build_preprocessor(feature_cols: list[str], scale: bool = False, seed: int =
     ])
 
 
-def compare_models_cv(X_train, y_train, groups_train, feature_cols: list[str], seed: int = SEED) -> pd.DataFrame:
+def compare_models_cv(
+    X_train,
+    y_train,
+    groups_train,
+    feature_cols: list[str],
+    sample_weight: np.ndarray | None = None,
+    seed: int = SEED,
+) -> pd.DataFrame:
     cv = GroupKFold(n_splits=5)
     models = {
         "Baseline": (DummyRegressor(strategy="mean"), False),
         "Ridge": (Ridge(alpha=10.0, random_state=seed), True),
         "LightGBM": (lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1), False),
         "XGBoost": (xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1), False),
-        "CatBoost": (CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0), False),
+        "CatBoost": (CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0, thread_count=-1), False),
     }
 
     results = []
     for name, (est, scale) in models.items():
         pipe = Pipeline([("prep", build_preprocessor(feature_cols, scale=scale, seed=seed)), ("model", est)])
+        fit_params = (
+            {"model__sample_weight": sample_weight}
+            if (sample_weight is not None and name != "Baseline")
+            else None
+        )
         sc = cross_validate(
             pipe, X_train, y_train, cv=cv, groups=groups_train,
             scoring=("neg_mean_absolute_error", "neg_root_mean_squared_error", "r2"),
+            params=fit_params,
         )
         mae = float(-sc["test_neg_mean_absolute_error"].mean())
         rmse = float(-sc["test_neg_root_mean_squared_error"].mean())
@@ -107,7 +139,13 @@ def compare_models_cv(X_train, y_train, groups_train, feature_cols: list[str], s
 
         with mlflow.start_run(run_name=f"cv_{name}"):
             mlflow.set_tag("stage", "cv_benchmark")
-            mlflow.log_params({"model": name, "scaled": scale, "cv_folds": 5, "seed": seed})
+            mlflow.log_params({
+                "model": name,
+                "scaled": scale,
+                "weighted": fit_params is not None,
+                "cv_folds": 5,
+                "seed": seed,
+            })
             mlflow.log_metrics({"cv_mae": mae, "cv_rmse": rmse, "cv_r2": r2})
 
         results.append({"Modèle": name, "MAE (CV)": mae, "RMSE (CV)": rmse, "R² (CV)": r2})
@@ -121,6 +159,7 @@ def optimize_catboost(
     groups_train,
     feature_cols: list[str],
     n_trials: int = 25,
+    sample_weight: np.ndarray | None = None,
     seed: int = SEED,
     show_progress_bar: bool = True,
 ):
@@ -128,7 +167,12 @@ def optimize_catboost(
 
     with mlflow.start_run(run_name="optuna_catboost"):
         mlflow.set_tag("stage", "optuna_tuning")
-        mlflow.log_params({"n_trials": n_trials, "cv_folds": 5, "seed": seed})
+        mlflow.log_params({
+            "n_trials": n_trials,
+            "cv_folds": 5,
+            "weighted": sample_weight is not None,
+            "seed": seed,
+        })
 
         def objective(trial):
             params = {
@@ -143,7 +187,13 @@ def optimize_catboost(
                 "thread_count": -1,
             }
             pipe = Pipeline([("prep", build_preprocessor(feature_cols, seed=seed)), ("model", CatBoostRegressor(**params))])
-            mae = float(-cross_val_score(pipe, X_train, y_train, cv=cv, groups=groups_train, scoring="neg_mean_absolute_error").mean())
+            fit_params = {"model__sample_weight": sample_weight} if sample_weight is not None else None
+            mae = float(
+                -cross_val_score(
+                    pipe, X_train, y_train, cv=cv, groups=groups_train,
+                    scoring="neg_mean_absolute_error", params=fit_params,
+                ).mean()
+            )
 
             with mlflow.start_run(run_name=f"trial_{trial.number}", nested=True):
                 mlflow.set_tag("stage", "optuna_trial")
@@ -161,14 +211,32 @@ def optimize_catboost(
     return study
 
 
-def evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols: list[str], best_params: dict, seed: int = SEED):
+def evaluate_on_test(
+    X_train,
+    y_train,
+    X_test,
+    y_test,
+    feature_cols: list[str],
+    best_params: dict,
+    sample_weight: np.ndarray | None = None,
+    seed: int = SEED,
+):
     baseline = DummyRegressor(strategy="mean").fit(X_train, y_train)
     y_pred_base = baseline.predict(X_test)
 
+    fit_kwargs = {"model__sample_weight": sample_weight} if sample_weight is not None else {}
     best_pipeline = Pipeline([
         ("prep", build_preprocessor(feature_cols, seed=seed)),
-        ("model", CatBoostRegressor(**best_params, random_seed=seed, verbose=0, thread_count=-1)),
-    ]).fit(X_train, y_train)
+        (
+            "model",
+            CatBoostRegressor(
+                **best_params,
+                random_seed=seed,
+                verbose=0,
+                thread_count=-1,
+            ),
+        ),
+    ]).fit(X_train, y_train, **fit_kwargs)
 
     y_pred = best_pipeline.predict(X_test)
 
@@ -185,13 +253,29 @@ def evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols: list[str], 
         pred_elo=y_pred,
         error=y_pred - y_test,
         abs_error=np.abs(y_pred - y_test),
-        elo_band=pd.cut(
-            y_test,
-            [0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 3500],
-            labels=["<1000", "1000-1200", "1200-1400", "1400-1600", "1600-1800", "1800-2000", "2000-2200", "2200+"],
-        ),
+        elo_band=pd.cut(y_test, bins=ELO_BINS, labels=ELO_LABELS, right=False),
     )
     return best_pipeline, metrics_df, eval_df
+
+
+def train_and_save_final_model(
+    df: pd.DataFrame,
+    best_pipeline: Pipeline,
+    feature_cols: list[str],
+    model_path: Path | str = MODEL_PATH,
+    weight_alpha: float = 0.0,
+) -> Pipeline:
+    y_all = df["target_elo"].values
+    fit_kwargs = (
+        {"model__sample_weight": compute_elo_weights(y_all, alpha=weight_alpha)}
+        if weight_alpha > 0
+        else {}
+    )
+    final_pipeline = clone(best_pipeline).fit(df[feature_cols], y_all, **fit_kwargs)
+    model_path = Path(model_path)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(final_pipeline, model_path)
+    return final_pipeline
 
 
 def print_error_breakdowns(eval_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -217,20 +301,13 @@ def print_error_breakdowns(eval_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Data
     return mae_cadence, mae_elo
 
 
-def train_and_save_final_model(
-    df: pd.DataFrame,
-    best_pipeline: Pipeline,
-    feature_cols: list[str],
+def main(
+    n_trials: int = 25,
+    skip_cv: bool = False,
+    dataset_path: Path | str = DATASET_PATH,
     model_path: Path | str = MODEL_PATH,
-) -> Pipeline:
-    final_pipeline = clone(best_pipeline).fit(df[feature_cols], df["target_elo"].values)
-    model_path = Path(model_path)
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(final_pipeline, model_path)
-    return final_pipeline
-
-
-def main(n_trials: int = 25, skip_cv: bool = False, dataset_path: Path | str = DATASET_PATH, model_path: Path | str = MODEL_PATH):
+    weight_alpha: float = 0.5,
+):
     np.random.seed(SEED)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
 
@@ -244,27 +321,42 @@ def main(n_trials: int = 25, skip_cv: bool = False, dataset_path: Path | str = D
 
     print(f"Dataset chargé : {len(df)} profils ({len(X_train)} train / {len(X_test)} test)")
 
+    w_train = compute_elo_weights(y_train, alpha=weight_alpha) if weight_alpha > 0 else None
+    if w_train is not None:
+        print(f"Pondération Elo active (alpha={weight_alpha}) : poids min={w_train.min():.2f}, max={w_train.max():.2f}")
+
     cv_df = None
     if not skip_cv:
-        cv_df = compare_models_cv(X_train, y_train, groups_train, feature_cols)
+        cv_df = compare_models_cv(X_train, y_train, groups_train, feature_cols, sample_weight=w_train)
         print("\nComparaison des modèles (CV 5 folds) :")
         print(cv_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
 
-    study = optimize_catboost(X_train, y_train, groups_train, feature_cols, n_trials=n_trials)
+    study = optimize_catboost(
+        X_train, y_train, groups_train, feature_cols,
+        n_trials=n_trials, sample_weight=w_train,
+    )
     print(f"\nMeilleur MAE Optuna (CV) : {study.best_value:.1f} Elo")
     print("Meilleurs hyperparamètres :", study.best_params)
 
-    best_pipeline, metrics_df, eval_df = evaluate_on_test(X_train, y_train, X_test, y_test, feature_cols, study.best_params)
+    best_pipeline, metrics_df, eval_df = evaluate_on_test(
+        X_train, y_train, X_test, y_test, feature_cols,
+        study.best_params, sample_weight=w_train,
+    )
     print("\nPerformances sur le jeu de test :")
     print(metrics_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
     mae_cadence, mae_elo = print_error_breakdowns(eval_df)
 
-    final_pipeline = train_and_save_final_model(df, best_pipeline, feature_cols, model_path=model_path)
+    final_pipeline = train_and_save_final_model(
+        df, best_pipeline, feature_cols,
+        model_path=model_path, weight_alpha=weight_alpha,
+    )
 
     with mlflow.start_run(run_name="catboost_final"):
         mlflow.set_tag("stage", "final_model")
         mlflow.log_params({
             **study.best_params,
+            "weight_alpha": weight_alpha,
+            "dataset": dataset_path.name,
             "seed": SEED,
             "n_profiles": len(df),
             "n_train": len(X_train),
@@ -286,7 +378,11 @@ def main(n_trials: int = 25, skip_cv: bool = False, dataset_path: Path | str = D
             mlflow.log_metric(f"test_mae_{cad_key}", float(row["MAE (Elo)"]))
 
         mlflow.log_dict(
-            {"features": feature_cols, "best_params": study.best_params},
+            {
+                "features": feature_cols,
+                "best_params": study.best_params,
+                "weight_alpha": weight_alpha,
+            },
             "model_metadata.json",
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -327,5 +423,17 @@ if __name__ == "__main__":
     parser.add_argument("--skip-cv", action="store_true", help="Ignore la comparaison CV des 5 modèles")
     parser.add_argument("--dataset", default=str(DATASET_PATH), help="Chemin du dataset .parquet")
     parser.add_argument("--model", default=str(MODEL_PATH), help="Chemin de sortie du modèle .joblib")
+    parser.add_argument(
+        "--weight-alpha",
+        type=float,
+        default=0.5,
+        help="Exposant de pondération douce par tranche d'Elo (0 = désactivé, défaut : 0.5)",
+    )
     args = parser.parse_args()
-    main(n_trials=args.n_trials, skip_cv=args.skip_cv, dataset_path=args.dataset, model_path=args.model)
+    main(
+        n_trials=args.n_trials,
+        skip_cv=args.skip_cv,
+        dataset_path=args.dataset,
+        model_path=args.model,
+        weight_alpha=args.weight_alpha,
+    )
