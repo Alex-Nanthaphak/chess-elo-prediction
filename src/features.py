@@ -127,7 +127,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
     for c in (chess.WHITE, chess.BLACK):
         stats[c] = {
             "cpls": [], "open": [], "mid": [], "end": [],
-            "win": [], "times": [], "open_t": [], "recap_times": [],
+            "times": [], "open_t": [], "recap_times": [],
             "blunders": 0, "mistakes": 0, "inacc": 0, "trouble": 0,
             "did_castle": 0, "last_clk": float(base_t),
         }
@@ -165,7 +165,6 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             cpl = max(0.0, sign * (prev_eval - curr_eval))
             win_loss = max(0.0, sign * (prev_win_w - curr_win_w))
             s["cpls"].append(cpl)
-            s["win"].append(win_loss)
             move_accs_all.append((turn, win_loss_to_accuracy(win_loss)))
 
             if count_non_pawn_material(board) <= 26:
@@ -254,7 +253,6 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             "acpl_middlegame": mean_nan(s["mid"]),
             "acpl_endgame": mean_nan(s["end"]),
             "cpl_std": float(np.std(s["cpls"])) if len(s["cpls"]) > 1 else np.nan,
-            "avg_win_pct_loss": mean_nan(s["win"]),
             "accuracy_pct": game_accs[c],
             "blunder_rate": s["blunders"] / n_e,
             "mistake_rate": s["mistakes"] / n_e,
@@ -274,7 +272,7 @@ def aggregate_player_profiles(df_games: pd.DataFrame, include_target: bool = Tru
     """Agrège les statistiques de plusieurs parties par profil (player_name, time_category)."""
     num_cols = [
         "base_time", "increment", "did_castle", "acpl", "acpl_opening", "acpl_middlegame",
-        "acpl_endgame", "cpl_std", "avg_win_pct_loss", "accuracy_pct", "blunder_rate",
+        "acpl_endgame", "cpl_std", "accuracy_pct", "blunder_rate",
         "mistake_rate", "inaccuracy_rate", "eval_volatility", "avg_time_per_move",
         "std_time_per_move", "opening_time_avg", "recapture_time_ratio", "time_trouble_rate", "final_clock_ratio",
     ]

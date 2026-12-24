@@ -39,7 +39,6 @@ SHAP_CONFIG = {
     "acpl_middlegame_mean":   ("ACPL en milieu de jeu", "{:.1f}"),
     "acpl_endgame_mean":      ("ACPL en finale", "{:.1f}"),
     "cpl_std_mean":           ("Écart-type CPL / partie", "{:.1f}"),
-    "avg_win_pct_loss_mean":  ("Perte chances de gain", "{:.1f} %"),
     "blunder_rate_mean":      ("Taux de gaffes", "{:.1%}"),
     "mistake_rate_mean":      ("Taux d'erreurs", "{:.1%}"),
     "inaccuracy_rate_mean":   ("Taux d'imprécisions", "{:.1%}"),
