@@ -33,14 +33,18 @@ async def lifespan(app: FastAPI):
     model_path = Path(MODEL_PATH)
     if not model_path.exists():
         raise RuntimeError(f"Modèle introuvable : {model_path}")
-    app.state.pipeline = joblib.load(model_path)
+    pipeline = joblib.load(model_path)
+    app.state.pipeline = pipeline
+    model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else pipeline
+    app.state.model_name = type(model).__name__ if model is not None else None
+    app.state.model_file = model_path.name
     app.state.stockfish_path = _resolve_stockfish_path()
     yield
 
 
 app = FastAPI(
     title="Chess Elo Prediction API",
-    description="API de prédiction du classement Elo aux échecs (PGN + Stockfish + CatBoost).",
+    description="API de prédiction du classement Elo aux échecs (PGN + Stockfish + XGBoost + LightGBM + CatBoost).",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -79,6 +83,8 @@ def health_check():
     return {
         "status": "ok",
         "model_loaded": getattr(app.state, "pipeline", None) is not None,
+        "model_name": getattr(app.state, "model_name", None),
+        "model_file": getattr(app.state, "model_file", None),
         "stockfish_available": bool(sf_path and os.path.exists(sf_path)),
     }
 

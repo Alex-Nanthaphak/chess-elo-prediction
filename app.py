@@ -7,6 +7,8 @@ mimetypes.add_type("text/javascript", ".js")
 
 import joblib
 import pandas as pd
+import numpy as np
+from sklearn.ensemble import VotingRegressor
 import requests
 import shap
 import streamlit as st
@@ -84,10 +86,20 @@ def load_demo_pgn(path: Path) -> str:
 
 
 @st.cache_resource
-def load_pipeline_and_explainer():
-    pipeline = joblib.load(MODEL_PATH)
-    explainer = shap.TreeExplainer(pipeline["model"])
-    return pipeline, explainer
+def load_pipeline_and_explainer(model_path: str = str(MODEL_PATH)):
+    pipeline = joblib.load(model_path)
+    model = pipeline.named_steps["model"]
+    if isinstance(model, VotingRegressor):
+        estimators = model.estimators_
+        if model.weights is None:
+            weights = np.full(len(estimators), 1.0 / len(estimators), dtype=float)
+        else:
+            w = np.asarray(model.weights, dtype=float)
+            weights = w / w.sum()
+        explainers = [(shap.TreeExplainer(est), float(wt)) for est, wt in zip(estimators, weights)]
+    else:
+        explainers = [(shap.TreeExplainer(model), 1.0)]
+    return pipeline, explainers
 
 
 @st.cache_data(ttl=3600)
@@ -103,12 +115,12 @@ def _sync_from_shap():
     st.session_state["sel_profil"] = st.session_state["sel_shap"]
 
 
-pipeline, shap_explainer = load_pipeline_and_explainer()
+pipeline, shap_explainers = load_pipeline_and_explainer()
 feature_cols = list(pipeline.feature_names_in_)
 
 render_app_title(LOGO_PATH, "Prédiction du classement Elo aux échecs")
 st.markdown(
-    "Modèle CatBoost entraîné sur 120 000 parties, couplé au moteur Stockfish pour évaluer chaque coup.   \n"
+    "Modèle d'ensemble (XGBoost + LightGBM + CatBoost) entraîné sur 120 000 parties, couplé au moteur Stockfish pour évaluer chaque coup.   \n"
     "Compatible Lichess, Chess.com et toute partie en ligne ou sur échiquier au format PGN (résultats en équivalent Elo Lichess)."
 )
 st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un même joueur dans la même cadence.")
@@ -525,12 +537,20 @@ if has_results:
                     else:
                         display_vals.append(f"{val:.1f}")
 
-                sv = shap_explainer(X_arr)
-                base_elo = round(float(sv.base_values[0]))
-                pred_elo = round(float(sv.base_values[0] + sv.values[0].sum()))
+                shap_vals = None
+                base_val = 0.0
+                for explainer, weight in shap_explainers:
+                    sv = explainer(X_arr)
+                    v = np.asarray(sv.values[0], dtype=float)
+                    b = float(np.asarray(sv.base_values, dtype=float).reshape(-1)[0])
+                    shap_vals = weight * v if shap_vals is None else shap_vals + weight * v
+                    base_val += weight * b
+
+                base_elo = round(base_val)
+                pred_elo = round(base_val + float(shap_vals.sum()))
 
                 fig = plot_shap_waterfall(
-                    sv.values[0], float(sv.base_values[0]), fr_names, display_vals, max_display=10
+                    shap_vals, base_val, fr_names, display_vals, max_display=10
                 )
                 plot_cache[cache_key] = (fig_to_png(fig), base_elo, pred_elo)
 

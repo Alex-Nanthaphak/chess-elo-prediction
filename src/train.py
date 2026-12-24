@@ -5,18 +5,19 @@ import unicodedata
 from pathlib import Path
 
 import joblib
-import lightgbm as lgb
 import mlflow
 import mlflow.sklearn
 import numpy as np
 import optuna
 import pandas as pd
 import xgboost as xgb
+import lightgbm as lgb
 from catboost import CatBoostRegressor
 from mlflow.models import infer_signature
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import VotingRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
@@ -60,21 +61,25 @@ ELO_BINS = [0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 3500]
 ELO_LABELS = ["<1000", "1000-1200", "1200-1400", "1400-1600", "1600-1800", "1800-2000", "2000-2200", "2200+"]
 
 MODEL_LABELS = {
-    "catboost": "CatBoost",
-    "lightgbm": "LightGBM",
     "xgboost": "XGBoost",
+    "lightgbm": "LightGBM",
+    "catboost": "CatBoost",
+    "ensemble": "Voting (XGB+LGB+CB)",
 }
 
 
 def suggest_params(trial: optuna.Trial, model_type: str) -> dict:
-    if model_type == "catboost":
+    if model_type == "xgboost":
         return {
-            "iterations": trial.suggest_int("iterations", 400, 1400),
-            "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
-            "depth": trial.suggest_int("depth", 4, 8),
-            "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1.0, 15.0, log=True),
-            "random_strength": trial.suggest_float("random_strength", 0.1, 5.0, log=True),
-            "bagging_temperature": trial.suggest_float("bagging_temperature", 0.0, 1.0),
+            "n_estimators": trial.suggest_int("n_estimators", 300, 1500),
+            "learning_rate": trial.suggest_float("learning_rate", 0.015, 0.12, log=True),
+            "max_depth": trial.suggest_int("max_depth", 4, 9),
+            "min_child_weight": trial.suggest_float("min_child_weight", 1.0, 20.0, log=True),
+            "subsample": trial.suggest_float("subsample", 0.6, 1.0),
+            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.6, 1.0),
+            "reg_alpha": trial.suggest_float("reg_alpha", 1e-3, 10.0, log=True),
+            "reg_lambda": trial.suggest_float("reg_lambda", 1e-2, 15.0, log=True),
+            "gamma": trial.suggest_float("gamma", 0.0, 5.0),
         }
     if model_type == "lightgbm":
         return {
@@ -88,28 +93,27 @@ def suggest_params(trial: optuna.Trial, model_type: str) -> dict:
             "reg_alpha": trial.suggest_float("reg_alpha", 1e-3, 10.0, log=True),
             "reg_lambda": trial.suggest_float("reg_lambda", 1e-3, 15.0, log=True),
         }
-    if model_type == "xgboost":
+    if model_type == "catboost":
         return {
-            "n_estimators": trial.suggest_int("n_estimators", 300, 1500),
-            "learning_rate": trial.suggest_float("learning_rate", 0.015, 0.12, log=True),
-            "max_depth": trial.suggest_int("max_depth", 4, 9),
-            "min_child_weight": trial.suggest_float("min_child_weight", 1.0, 20.0, log=True),
-            "subsample": trial.suggest_float("subsample", 0.6, 1.0),
-            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.6, 1.0),
-            "reg_alpha": trial.suggest_float("reg_alpha", 1e-3, 10.0, log=True),
-            "reg_lambda": trial.suggest_float("reg_lambda", 1e-2, 15.0, log=True),
-            "gamma": trial.suggest_float("gamma", 0.0, 5.0),
+            "iterations": trial.suggest_int("iterations", 400, 1400),
+            "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
+            "depth": trial.suggest_int("depth", 4, 8),
+            "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1.0, 15.0, log=True),
+            "random_strength": trial.suggest_float("random_strength", 0.1, 5.0, log=True),
+            "bagging_temperature": trial.suggest_float("bagging_temperature", 0.0, 1.0),
         }
+    
     raise ValueError(f"Modèle non supporté : {model_type}")
 
 
 def build_estimator(model_type: str, params: dict, seed: int = SEED):
-    if model_type == "catboost":
-        return CatBoostRegressor(**params, random_seed=seed, verbose=0, thread_count=-1)
-    if model_type == "lightgbm":
-        return lgb.LGBMRegressor(**params, subsample_freq=1, random_state=seed, verbose=-1, n_jobs=-1)
     if model_type == "xgboost":
         return xgb.XGBRegressor(**params, tree_method="hist", random_state=seed, n_jobs=-1)
+    if model_type == "lightgbm":
+        return lgb.LGBMRegressor(**params, subsample_freq=1, random_state=seed, verbose=-1, n_jobs=-1)
+    if model_type == "catboost":
+        return CatBoostRegressor(**params, random_seed=seed, verbose=0, thread_count=-1)
+    
     raise ValueError(f"Modèle non supporté : {model_type}")
 
 
@@ -165,12 +169,22 @@ def compare_models_cv(
     seed: int = SEED,
 ) -> pd.DataFrame:
     cv = GroupKFold(n_splits=5)
+
+    default_voting = VotingRegressor(
+        estimators=[
+            ("xgboost", xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1)),
+            ("lightgbm", lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1)),
+            ("catboost", CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0, thread_count=-1)),   
+        ]
+    )
+
     models = {
         "Baseline": (DummyRegressor(strategy="mean"), False),
         "Ridge": (Ridge(alpha=10.0, random_state=seed), True),
-        "LightGBM": (lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1), False),
         "XGBoost": (xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1), False),
+        "LightGBM": (lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1), False),
         "CatBoost": (CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0, thread_count=-1), False),
+        "Voting (XGB+LGB+CB)": (default_voting, False),
     }
 
     results = []
@@ -257,14 +271,28 @@ def optimize_model(
     return study
 
 
+def build_ensemble_from_models(
+    model_paths: list[str],
+    weights: list[float] | None = None,
+) -> VotingRegressor:
+    """Construit un VotingRegressor non entraîné à partir des hyperparamètres de modèles sauvegardés."""
+    estimators = []
+    for idx, path in enumerate(model_paths):
+        loaded_pipe = joblib.load(path)
+        est = clone(loaded_pipe.named_steps["model"])
+        estimators.append((f"m{idx}_{Path(path).stem}", est))
+    return VotingRegressor(estimators=estimators, weights=weights)
+
+
 def evaluate_on_test(
     X_train,
     y_train,
     X_test,
     y_test,
     feature_cols: list[str],
-    best_params: dict,
+    best_params: dict | None = None,
     model_type: str = "catboost",
+    estimator=None,
     sample_weight: np.ndarray | None = None,
     seed: int = SEED,
 ):
@@ -272,7 +300,7 @@ def evaluate_on_test(
     y_pred_base = baseline.predict(X_test)
 
     fit_kwargs = {"model__sample_weight": sample_weight} if sample_weight is not None else {}
-    est = build_estimator(model_type, best_params, seed=seed)
+    est = estimator if estimator is not None else build_estimator(model_type, best_params or {}, seed=seed)
     best_pipeline = Pipeline([
         ("prep", build_preprocessor(feature_cols, seed=seed)),
         ("model", est),
@@ -349,6 +377,8 @@ def main(
     model_path: Path | str = MODEL_PATH,
     weight_alpha: float = 0.5,
     model_type: str = "catboost",
+    ensemble_models: list[str] | None = None,
+    ensemble_weights: list[float] | None = None,
 ):
     np.random.seed(SEED)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
@@ -374,17 +404,47 @@ def main(
         print("\nComparaison des modèles (CV 5 folds) :")
         print(cv_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
 
-    study = optimize_model(
-        X_train, y_train, groups_train, feature_cols,
-        model_type=model_type, n_trials=n_trials, sample_weight=w_train,
-    )
-    print(f"\nMeilleur MAE Optuna {model_label} (CV) : {study.best_value:.1f} Elo")
-    print("Meilleurs hyperparamètres :", study.best_params)
+    if model_type == "ensemble":
+        if not ensemble_models or len(ensemble_models) < 2:
+            raise ValueError("Spécifiez au moins 2 fichiers .joblib avec --ensemble-models.")
+        ensemble_est = build_ensemble_from_models(ensemble_models, weights=ensemble_weights)
+        cv = GroupKFold(n_splits=5)
+        ens_pipe_cv = Pipeline([
+            ("prep", build_preprocessor(feature_cols, seed=SEED)),
+            ("model", ensemble_est),
+        ])
+        fit_params = {"model__sample_weight": w_train} if w_train is not None else None
+        best_cv_mae = float(
+            -cross_val_score(
+                ens_pipe_cv, X_train, y_train, cv=cv, groups=groups_train,
+                scoring="neg_mean_absolute_error", params=fit_params,
+            ).mean()
+        )
+        best_params = {
+            "ensemble_models": ",".join(Path(p).name for p in ensemble_models),
+            "ensemble_weights": str(ensemble_weights or "equal"),
+        }
+        print(f"\nMAE {model_label} (CV 5 folds) : {best_cv_mae:.2f} Elo")
 
-    best_pipeline, metrics_df, eval_df = evaluate_on_test(
-        X_train, y_train, X_test, y_test, feature_cols,
-        study.best_params, model_type=model_type, sample_weight=w_train,
-    )
+        best_pipeline, metrics_df, eval_df = evaluate_on_test(
+            X_train, y_train, X_test, y_test, feature_cols,
+            model_type="ensemble", estimator=ensemble_est, sample_weight=w_train,
+        )
+    else:
+        study = optimize_model(
+            X_train, y_train, groups_train, feature_cols,
+            model_type=model_type, n_trials=n_trials, sample_weight=w_train,
+        )
+        best_cv_mae = float(study.best_value)
+        best_params = study.best_params
+        print(f"\nMeilleur MAE Optuna {model_label} (CV) : {best_cv_mae:.1f} Elo")
+        print("Meilleurs hyperparamètres :", best_params)
+
+        best_pipeline, metrics_df, eval_df = evaluate_on_test(
+            X_train, y_train, X_test, y_test, feature_cols,
+            best_params=best_params, model_type=model_type, sample_weight=w_train,
+        )
+
     print("\nPerformances sur le jeu de test :")
     print(metrics_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
     mae_cadence, mae_elo = print_error_breakdowns(eval_df, model_label=model_label)
@@ -398,7 +458,7 @@ def main(
         mlflow.set_tag("stage", "final_model")
         mlflow.log_params({
             "model_type": model_type,
-            **study.best_params,
+            **best_params,
             "weight_alpha": weight_alpha,
             "dataset": dataset_path.name,
             "seed": SEED,
@@ -411,7 +471,7 @@ def main(
         opt_row = metrics_df.loc[metrics_df["Modèle"] == f"{model_label} (Optimisé)"].iloc[0]
         base_row = metrics_df.loc[metrics_df["Modèle"] == "Baseline"].iloc[0]
         mlflow.log_metrics({
-            "best_cv_mae": float(study.best_value),
+            "best_cv_mae": best_cv_mae,
             "test_mae": float(opt_row["MAE"]),
             "test_rmse": float(opt_row["RMSE"]),
             "test_r2": float(opt_row["R²"]),
@@ -425,7 +485,7 @@ def main(
             {
                 "model_type": model_type,
                 "features": feature_cols,
-                "best_params": study.best_params,
+                "best_params": best_params,
                 "weight_alpha": weight_alpha,
             },
             "model_metadata.json",
@@ -480,6 +540,19 @@ if __name__ == "__main__":
         default="catboost",
         help="Famille de modèle à optimiser avec Optuna (défaut : catboost)",
     )
+    parser.add_argument(
+        "--ensemble-models",
+        nargs="+",
+        default=None,
+        help="Chemins des .joblib à combiner quand --model-type ensemble",
+    )
+    parser.add_argument(
+        "--ensemble-weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help="Poids optionnels pour l'ensemble (défaut : équipondérés 1/3 chacun)",
+    )
     args = parser.parse_args()
     main(
         n_trials=args.n_trials,
@@ -488,4 +561,6 @@ if __name__ == "__main__":
         model_path=args.model,
         weight_alpha=args.weight_alpha,
         model_type=args.model_type,
+        ensemble_models=args.ensemble_models,
+        ensemble_weights=args.ensemble_weights,
     )
