@@ -11,7 +11,8 @@ import pandas as pd
 from tqdm import tqdm
 
 from src.config import CADENCE_ORDER, MIN_PLIES, MODEL_PATH, RESULT_LABELS, STOCKFISH_PATH
-from src.features import RES_MAP, aggregate_player_profiles, extract_features_from_game, parse_time_control
+from src.features import RES_MAP, aggregate_player_profiles, extract_features_from_game
+from src.data_loader import fetch_chesscom_pgn, fetch_lichess_pgn
 
 
 def annotate_with_stockfish(
@@ -175,21 +176,91 @@ def predict_elo_from_pgn(
     }
 
 
+def predict_elo_from_account(
+    platform: str,
+    username: str,
+    max_games: int = 10,
+    model_path: Path | str = MODEL_PATH,
+    stockfish_path: str | None = None,
+    time_limit: float = 0.05,
+    pipeline=None,
+    progress_callback=None,
+    show_progress: bool = False,
+) -> dict:
+    """Récupère les dernières parties d'un compte Lichess ou Chess.com et prédit son Elo."""
+    plat = platform.strip().lower()
+    if plat == "lichess":
+        pgn_text = fetch_lichess_pgn(username, max_games=max_games)
+    elif plat in ("chesscom", "chess.com"):
+        pgn_text = fetch_chesscom_pgn(username, max_games=max_games)
+    else:
+        raise ValueError(f"Plateforme non supportée : {platform} (attendu : lichess ou chesscom)")
+
+    return predict_elo_from_pgn(
+        pgn_text,
+        model_path=model_path,
+        stockfish_path=stockfish_path,
+        time_limit=time_limit,
+        pipeline=pipeline,
+        progress_callback=progress_callback,
+        show_progress=show_progress,
+    )
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Prédit le classement Elo à partir d'un fichier PGN.")
-    parser.add_argument("pgn_file", help="Chemin vers le fichier .pgn à analyser")
+    parser = argparse.ArgumentParser(
+        description="Prédit le classement Elo depuis un fichier PGN ou un compte Lichess/Chess.com."
+    )
+    parser.add_argument("pgn_file", nargs="?", default=None, help="Chemin vers le fichier .pgn à analyser")
+    parser.add_argument("--lichess", metavar="PSEUDO", help="Pseudo d'un joueur Lichess")
+    parser.add_argument("--chesscom", metavar="PSEUDO", help="Pseudo d'un joueur Chess.com")
+    parser.add_argument("--max-games", type=int, default=10, help="Nombre de parties à récupérer (défaut : 10)")
+    parser.add_argument(
+        "--only-player",
+        action="store_true",
+        help="Affiche uniquement le joueur importé (sans ses adversaires)",
+    )
     parser.add_argument("--model", default=str(MODEL_PATH), help="Chemin vers le modèle .joblib")
     parser.add_argument("--stockfish", default=None, help="Chemin vers l'exécutable Stockfish")
     parser.add_argument("--time-limit", type=float, default=0.05, help="Temps Stockfish par coup en secondes")
     args = parser.parse_args()
 
-    res = predict_elo_from_pgn(
-        args.pgn_file,
-        model_path=args.model,
-        stockfish_path=args.stockfish,
-        time_limit=args.time_limit,
-        show_progress=True,
-    )
+    sources = [bool(args.pgn_file), bool(args.lichess), bool(args.chesscom)]
+    if sum(sources) != 1:
+        parser.error("Fournissez exactement une source : un fichier PGN, --lichess <pseudo> ou --chesscom <pseudo>.")
+
+    target_user = None
+    if args.lichess:
+        target_user = args.lichess.strip()
+        print(f"Récupération des parties de {target_user} sur Lichess...")
+        res = predict_elo_from_account(
+            "lichess",
+            target_user,
+            max_games=args.max_games,
+            model_path=args.model,
+            stockfish_path=args.stockfish,
+            time_limit=args.time_limit,
+            show_progress=True,
+        )
+    elif args.chesscom:
+        target_user = args.chesscom.strip()
+        print(f"Récupération des parties de {target_user} sur Chess.com...")
+        res = predict_elo_from_account(
+            "chesscom",
+            target_user,
+            max_games=args.max_games,
+            model_path=args.model,
+            stockfish_path=args.stockfish,
+            time_limit=args.time_limit,
+            show_progress=True,
+        )
+    else:
+        res = predict_elo_from_pgn(
+            args.pgn_file,
+            model_path=args.model,
+            stockfish_path=args.stockfish,
+            time_limit=args.time_limit,
+            show_progress=True,
+        )
 
     n_ok, n_skip = res["n_analyzed"], res["n_skipped"]
     print(f"\n{n_ok} {'partie analysée' if n_ok <= 1 else 'parties analysées'}.")
@@ -197,6 +268,11 @@ if __name__ == "__main__":
         print(f"{n_skip} {'partie ignorée' if n_skip == 1 else 'parties ignorées'} (moins de 10 coups ou variante non standard).")
 
     profiles = res["profiles_summary"]
+    if target_user and args.only_player:
+        own = profiles[profiles["Joueur"].str.lower() == target_user.lower()]
+        if not own.empty:
+            profiles = own
+
     for cat in CADENCE_ORDER:
         sub = profiles[profiles["Cadence"] == cat]
         if sub.empty:
