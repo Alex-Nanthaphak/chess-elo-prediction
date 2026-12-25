@@ -143,11 +143,12 @@ body { margin: 0; padding: 4px 0; background: transparent; color: #FAFAFA; overf
   border-color: rgba(255, 255, 255, 0.24);
 }
 .btn-sound.active {
-  color: #B7E08B;
+  color: #81B64C;
   background: rgba(129, 182, 76, 0.14);
   border-color: rgba(129, 182, 76, 0.42);
 }
 .btn-sound.active:hover:not(:disabled) {
+  color: #81B64C;
   background: rgba(129, 182, 76, 0.22);
   border-color: rgba(129, 182, 76, 0.65);
 }
@@ -235,10 +236,68 @@ input[type="range"] { width: 100%; accent-color: #2E6F9E; cursor: pointer; margi
 .banner {
   display: flex; align-items: center; justify-content: space-between;
   min-height: 44px; padding: 8px 14px; border-radius: 8px;
-  border: 1px solid transparent; font-size: 15px; font-weight: 600;
+  border: 1px solid transparent; font-size: 13.5px; font-weight: 600;
 }
-.eval-line { font-size: 13px; color: #9CA3AF; line-height: 1.45; }
+.eval-line {
+  font-size: 13.5px;
+  color: #9CA3AF;
+  line-height: 1.45;
+}
 .eval-line strong { color: #E5E7EB; }
+
+.reply-row {
+  display: flex;
+  align-items: center;
+  font-size: 13.5px;
+  color: #9CA3AF;
+}
+
+.banner-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.banner-row:has(#replyRow[style*="none"]) {
+  grid-template-columns: 1fr;
+}
+
+.reply-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 13.5px; /* 15px si vous gardez .banner à 15px ; 13.5px si vous appliquez le point 2 */
+  font-weight: 600;
+  border-radius: 8px;
+  gap: 8px;
+  color: #81B64C;
+  background: #81B64C1A;
+  border: 1px solid #81B64C66;
+}
+
+.reply-btn::before {
+  content: "▶";
+}
+
+.reply-btn:hover:not(:disabled) {
+  background: rgba(129, 182, 76, 0.22);
+  border-color: rgba(129, 182, 76, 0.65);
+}
+
+.reply-btn:disabled {
+  color: rgba(129, 182, 76, 0.6);
+  background: rgba(129, 182, 76, 0.06);
+  border-color: rgba(129, 182, 76, 0.24);
+  cursor: default;
+}
+
+#btnBestReply[data-tip]:hover::after {
+  opacity: 1;
+  transition: opacity 80ms ease 50ms;
+}
 .outcome-pill {
   min-height: 44px;
   padding: 9px 14px;
@@ -357,6 +416,7 @@ select:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (max-width: 760px) {
   .layout { flex-direction: column; gap: 16px; }
   .board-zone { width: 100%; justify-content: center; }
+  .banner-row { grid-template-columns: 1fr; }
   .panel-footer { padding-bottom: 0; }
   body.mode-analysis .board,
   body.mode-analysis .player-bar { width: min(var(--board-size, 500px), calc(100vw - 54px)); }

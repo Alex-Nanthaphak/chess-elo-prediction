@@ -210,12 +210,25 @@ function cancelLiveEval() {
 
 function recomputeBranchClassification(node) {
   if (!node.is_branch) return;
-  if (node.depth === 0 && !node.outcome) {
-    node.color = "#4D8CC4";
-    node.arrow_name = "en cours…";
+  if (!node.eval_final && !node.outcome) {
+    const isKnownBest = Boolean(
+      (!node.needs_before_sync && node.orig_best_uci && node.orig_best_uci === node.uci) ||
+      node.played_mainline_best
+    );
+
+    node.is_best = isKnownBest;
     node.best_uci = node.orig_best_uci;
-    node.best_san = node.orig_best_san || "…";
-    node.is_best = Boolean(node.orig_best_uci && node.orig_best_uci === node.uci);
+    node.best_san = isKnownBest ? node.san : (node.orig_best_san || "…");
+
+    if (isKnownBest) {
+      node.label = "Meilleur coup joué";
+      node.detail = "";
+      node.color = "#81B64C";
+      node.arrow_name = "flèche verte";
+    } else {
+      node.color = "#4D8CC4";
+      node.arrow_name = "en cours…";
+    }
     return;
   }
 
@@ -317,6 +330,47 @@ function renderArrows(m) {
   if (m.best_uci && !m.is_best) drawArrow(svg, m.best_uci, "#81B64C");
 }
 
+function getBestReply(m) {
+  if (!m || m.outcome) return null;
+
+  if (m.is_branch) {
+    if (sfFailed && !m.next_best_uci) return null;
+    return {
+      uci: m.next_best_uci || null,
+      san: m.next_best_san || null,
+    };
+  }
+
+  if (m.is_start) return null;
+  const nextMove = MOVES[curIdx + 1];
+  if (nextMove && nextMove.best_uci && nextMove.best_san && nextMove.best_san !== "—") {
+    return {
+      uci: nextMove.best_uci,
+      san: nextMove.best_san,
+    };
+  }
+  return null;
+}
+
+function updateReplyRow(m) {
+  const row = document.getElementById("replyRow");
+  if (!row) return;
+  const reply = getBestReply(m);
+  if (!reply) {
+    row.style.display = "none";
+    return;
+  }
+  const btn = document.getElementById("btnBestReply");
+  if (reply.san && reply.uci) {
+    btn.textContent = `Meilleure réponse : ${reply.san}`;
+    btn.disabled = false;
+  } else {
+    btn.textContent = "Meilleure réponse : …";
+    btn.disabled = true;
+  }
+  row.style.display = "flex";
+}
+
 function updateEvalBar(m) {
   const wPct = m.white_pct;
   const bPct = 100 - wPct;
@@ -353,6 +407,7 @@ function updateEvalBar(m) {
 }
 
 function updateAnalysisPanel(m) {
+  updateReplyRow(m);
   const banner = document.getElementById("banner");
 
   if (m.is_start) {
@@ -380,7 +435,7 @@ function updateAnalysisPanel(m) {
     document.getElementById("moveTitle").textContent = `Coup ${m.move_num} – ${m.player} (${m.side_lbl})`;
   }
 
-  if (m.is_branch && m.depth === 0 && !m.outcome) {
+  if (m.is_branch && !m.eval_final && !m.outcome && !m.is_best) {
     document.getElementById("lblPlayed").textContent = "Coup joué";
     document.getElementById("valPlayed").textContent = m.san;
     document.getElementById("valBest").textContent = m.best_san || "…";
@@ -390,7 +445,7 @@ function updateAnalysisPanel(m) {
     document.getElementById("bannerLabel").textContent = sfFailed ? "● Mode hors ligne" : "● Analyse Stockfish en cours…";
     document.getElementById("bannerDetail").textContent = "";
     document.getElementById("evalLine").innerHTML =
-      `Évaluation avant le coup : <strong>${m.eval_before_txt}</strong> (${m.eval_before_desc})`;
+      `Évaluation : <strong>${m.eval_before_txt}</strong> → <strong>…</strong>`;
     return;
   }
 
@@ -399,23 +454,32 @@ function updateAnalysisPanel(m) {
   document.getElementById("valBest").textContent = m.best_san;
 
   if (m.label === "Imprécision") {
-    banner.style.color = "#FFE066";
-    banner.style.background = "rgba(255,212,59,0.16)";
-    banner.style.borderColor = "rgba(255,212,59,0.55)";
-  } else if (m.label === "Gaffe") {
-    banner.style.color = "#FF7A6B";
-    banner.style.background = "rgba(231,76,60,0.18)";
-    banner.style.borderColor = "rgba(231,76,60,0.56)";
-  } else {
-    banner.style.color = m.color;
-    banner.style.background = `${m.color}1A`;
-    banner.style.borderColor = `${m.color}66`;
-  }
+  banner.style.color = "#F2CC3D";
+  banner.style.background = "rgba(230,184,0,0.12)";
+  banner.style.borderColor = "rgba(230,184,0,0.42)";
+} else if (m.label === "Erreur") {
+  banner.style.color = "#F2994A";
+  banner.style.background = "rgba(230,126,34,0.12)";
+  banner.style.borderColor = "rgba(230,126,34,0.42)";
+} else if (m.label === "Gaffe") {
+  banner.style.color = "#EB6355";
+  banner.style.background = "rgba(192,57,43,0.14)";
+  banner.style.borderColor = "rgba(192,57,43,0.46)";
+} else {
+  banner.style.color = m.color;
+  banner.style.background = `${m.color}1A`;
+  banner.style.borderColor = `${m.color}66`;
+}
   document.getElementById("bannerLabel").textContent = `● ${m.label}`;
   document.getElementById("bannerDetail").textContent = m.detail;
-  document.getElementById("evalLine").innerHTML =
-    `Évaluation : <strong>${m.eval_before_txt}</strong> (${m.eval_before_desc}) ` +
-    `→ <strong>${m.eval_after_txt}</strong> (${m.eval_after_desc})`;
+  if (m.is_branch && !m.eval_final && !m.outcome && !sfFailed) {
+    document.getElementById("evalLine").innerHTML =
+      `Évaluation : <strong>${m.eval_before_txt}</strong> → <strong>…</strong>`;
+  } else {
+    document.getElementById("evalLine").innerHTML =
+      `Évaluation : <strong>${m.eval_before_txt}</strong> → ` +
+      `<strong>${m.eval_after_txt}</strong> (${m.eval_after_desc})`;
+  }
 }
 
 function render(animMode = "none", undoneMove = null) {
@@ -521,16 +585,26 @@ function triggerBranchEval(node) {
       node.fen_after,
       13,
       (res) => {
-        node.eval_after = res.whiteCp;
-        node.mate_after = res.whiteMate;
-        node.white_pct = res.whitePct;
-        node.depth = res.depth;
         node.next_best_uci = res.bestUci;
         node.next_best_san = res.bestSan;
+        if (getActiveState() === node) {
+          updateReplyRow(node);
+        }
+      },
+      (res) => {
+        if (jobId !== sfJobId) return;
+        if (res) {
+          node.eval_after = res.whiteCp;
+          node.mate_after = res.whiteMate;
+          node.white_pct = res.whitePct;
+          node.depth = res.depth;
+          node.next_best_uci = res.bestUci;
+          node.next_best_san = res.bestSan;
+        }
+        node.eval_final = true;
         recomputeBranchClassification(node);
         refreshActiveBranchUI(node);
       },
-      null,
     );
   };
 
@@ -563,11 +637,14 @@ function triggerBranchEval(node) {
             node.orig_best_uci = res.bestUci;
             node.orig_best_san = res.bestSan;
           }
-          if (node.outcome) recomputeBranchClassification(node);
-          refreshActiveBranchUI(node);
         },
         () => {
+          if (jobId !== sfJobId) return;
           node.needs_before_sync = false;
+          if (node.outcome) {
+            recomputeBranchClassification(node);
+            refreshActiveBranchUI(node);
+          }
           runAfterEval();
         },
       );
@@ -615,7 +692,7 @@ function stepBack() {
       branchIdx -= 1;
       render("backward", undone);
       playSound("move");
-      if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
+      if (!branch.moves[branchIdx].eval_final && !branch.moves[branchIdx].outcome) {
         triggerBranchEval(branch.moves[branchIdx]);
       }
     } else {
@@ -634,7 +711,7 @@ function stepForward() {
       branchIdx += 1;
       render("forward", null);
       playMoveSound(branch.moves[branchIdx]);
-      if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
+      if (!branch.moves[branchIdx].eval_final && !branch.moves[branchIdx].outcome) {
         triggerBranchEval(branch.moves[branchIdx]);
       }
     }
@@ -648,7 +725,7 @@ function stepLast() {
   if (branch) {
     branchIdx = branch.moves.length - 1;
     render("none", null);
-    if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
+    if (!branch.moves[branchIdx].eval_final && !branch.moves[branchIdx].outcome) {
       triggerBranchEval(branch.moves[branchIdx]);
     }
     return;
@@ -689,7 +766,7 @@ function playUserMove(fromSq, toSq, promotion = undefined, fromDrag = false) {
     branchIdx += 1;
     render(fromDrag ? "none" : "forward", null);
     playMoveSound(branch.moves[branchIdx]);
-    if (branch.moves[branchIdx].depth < 13 && !branch.moves[branchIdx].outcome) {
+    if (!branch.moves[branchIdx].eval_final && !branch.moves[branchIdx].outcome) {
       triggerBranchEval(branch.moves[branchIdx]);
     }
     return;
@@ -778,6 +855,7 @@ function playUserMove(fromSq, toSq, promotion = undefined, fromDrag = false) {
     color: "#4D8CC4",
     arrow_name: "en cours…",
     depth: 0,
+    eval_final: Boolean(outcome),
     needs_before_sync: isFromMainline,
     played_mainline_best: playedMainlineBest,
     sf_best_uci: isFromMainline ? null : origBestUci,
@@ -883,6 +961,18 @@ export function mountAnalysis(args, chessCtor) {
     document.getElementById("btnNext").onclick = stepForward;
     document.getElementById("btnLast").onclick = stepLast;
     document.getElementById("btnExitBranch").onclick = () => exitBranch(true);
+    const btnReply = document.getElementById("btnBestReply");
+    btnReply.onclick = () => {
+      const m = getActiveState();
+      const reply = getBestReply(m);
+      if (!reply || !reply.uci) return;
+      playUserMove(
+        reply.uci.slice(0, 2),
+        reply.uci.slice(2, 4),
+        reply.uci.length > 4 ? reply.uci[4] : undefined,
+        false,
+      );
+    };
     document.getElementById("plySlider").oninput = (e) => goTo(parseInt(e.target.value, 10), "none", true);
     document.getElementById("chkFlip").onchange = (e) => {
       flipped = e.target.checked;
