@@ -28,6 +28,8 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler, TargetEncoder
 from src.config import (
     CADENCE_ORDER,
     DATASET_PATH,
+    ELO_BINS,
+    ELO_LABELS,
     HIGH_CARD_CAT,
     LOW_CARD_CAT,
     META_COLS,
@@ -37,9 +39,6 @@ from src.config import (
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 MLFLOW_EXPERIMENT = "chess-elo-prediction"
-
-ELO_BINS = [0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, np.inf]
-ELO_LABELS = ["<1000", "1000-1200", "1200-1400", "1400-1600", "1600-1800", "1800-2000", "2000-2200", "2200+"]
 
 MODEL_LABELS = {
     "xgboost": "XGBoost",
@@ -133,32 +132,6 @@ def build_estimator(model_type: str, params: dict, seed: int = SEED):
     raise ValueError(f"Modèle non supporté : {model_type}")
 
 
-def compute_sample_weights(
-    y: np.ndarray,
-    cadences: pd.Series | np.ndarray | None = None,
-    elo_alpha: float = 0.5,
-    cadence_alpha: float = 0.0,
-    clip_range: tuple[float, float] = (0.5, 2.5),
-) -> np.ndarray | None:
-    """Calcule des poids doux (1 / n^alpha) par tranche d'Elo et/ou cadence, normalisés à moyenne 1."""
-    if elo_alpha <= 0.0 and cadence_alpha <= 0.0:
-        return None
-    weights = np.ones(len(y), dtype=float)
-    if elo_alpha > 0.0:
-        band_ids = pd.Series(pd.cut(y, bins=ELO_BINS, labels=False, right=False))
-        counts = band_ids.value_counts()
-        w_elo = (1.0 / (band_ids.map(counts) ** elo_alpha)).to_numpy(dtype=float)
-        weights *= w_elo / w_elo.mean()
-    if cadence_alpha > 0.0 and cadences is not None:
-        cad_s = pd.Series(np.asarray(cadences, dtype=object)).fillna("__missing__")
-        cad_counts = cad_s.value_counts()
-        w_cad = (1.0 / (cad_s.map(cad_counts) ** cadence_alpha)).to_numpy(dtype=float)
-        weights *= w_cad / w_cad.mean()
-    weights = weights / weights.mean()
-    weights = np.clip(weights, clip_range[0], clip_range[1])
-    return weights / weights.mean()
-
-
 def make_group_target_cv(
     X: pd.DataFrame,
     y: np.ndarray,
@@ -175,21 +148,15 @@ def prepare_cv_folds(
     y: np.ndarray,
     groups: np.ndarray,
     strat_labels: np.ndarray,
-    elo_alpha: float = 0.5,
-    cadence_alpha: float = 0.0,
     n_splits: int = 5,
     seed: int = SEED,
-) -> list[tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None, list[tuple[np.ndarray, np.ndarray]]]]:
-    """Précalcule les plis StratifiedGroupKFold, les poids intra-pli et les splits TargetEncoder."""
+) -> list[tuple[np.ndarray, np.ndarray, list[tuple[np.ndarray, np.ndarray]]]]:
+    """Précalcule les plis StratifiedGroupKFold et les splits TargetEncoder (sans fuite par joueur)."""
     cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
     folds = []
     for tr_idx, va_idx in cv.split(X, strat_labels, groups):
-        X_tr, X_va = X.iloc[tr_idx], X.iloc[va_idx]
-        y_tr, y_va = y[tr_idx], y[va_idx]
-        w_tr = compute_sample_weights(y_tr, X_tr["time_category"], elo_alpha, cadence_alpha)
-        w_va = compute_sample_weights(y_va, X_va["time_category"], elo_alpha, cadence_alpha)
-        target_cv = make_group_target_cv(X_tr, y_tr, groups[tr_idx], n_splits=n_splits, seed=seed)
-        folds.append((tr_idx, va_idx, w_tr, w_va, target_cv))
+        target_cv = make_group_target_cv(X.iloc[tr_idx], y[tr_idx], groups[tr_idx], n_splits=n_splits, seed=seed)
+        folds.append((tr_idx, va_idx, target_cv))
     return folds
 
 
@@ -235,14 +202,12 @@ def run_group_cv(
     cv_folds: list,
     feature_cols: list[str],
     scale: bool = False,
-    use_sample_weight: bool = True,
     seed: int = SEED,
 ) -> dict[str, float]:
-    """Exécute la validation croisée sur les plis précalculés et retourne les métriques brutes et pondérées."""
+    """Exécute la validation croisée sur les plis précalculés et retourne les métriques moyennes."""
     maes, rmses, r2s = [], [], []
-    w_maes, w_rmses, w_r2s = [], [], []
 
-    for tr_idx, va_idx, w_tr, w_va, target_cv in cv_folds:
+    for tr_idx, va_idx, target_cv in cv_folds:
         X_tr, X_va = X.iloc[tr_idx], X.iloc[va_idx]
         y_tr, y_va = y[tr_idx], y[va_idx]
 
@@ -250,26 +215,17 @@ def run_group_cv(
             ("prep", build_preprocessor(feature_cols, scale=scale, target_cv=target_cv, seed=seed)),
             ("model", clone(est)),
         ])
-        fit_kwargs = {"model__sample_weight": w_tr} if (use_sample_weight and w_tr is not None) else {}
-        pipe.fit(X_tr, y_tr, **fit_kwargs)
+        pipe.fit(X_tr, y_tr)
         y_pred = pipe.predict(X_va)
 
         maes.append(mean_absolute_error(y_va, y_pred))
         rmses.append(root_mean_squared_error(y_va, y_pred))
         r2s.append(r2_score(y_va, y_pred))
 
-        if w_va is not None:
-            w_maes.append(mean_absolute_error(y_va, y_pred, sample_weight=w_va))
-            w_rmses.append(root_mean_squared_error(y_va, y_pred, sample_weight=w_va))
-            w_r2s.append(r2_score(y_va, y_pred, sample_weight=w_va))
-
     return {
         "mae": float(np.mean(maes)),
         "rmse": float(np.mean(rmses)),
         "r2": float(np.mean(r2s)),
-        "w_mae": float(np.mean(w_maes)) if w_maes else float(np.mean(maes)),
-        "w_rmse": float(np.mean(w_rmses)) if w_rmses else float(np.mean(rmses)),
-        "w_r2": float(np.mean(w_r2s)) if w_r2s else float(np.mean(r2s)),
     }
 
 
@@ -278,12 +234,8 @@ def compare_models_cv(
     y_train: np.ndarray,
     cv_folds: list,
     feature_cols: list[str],
-    elo_alpha: float = 0.5,
-    cadence_alpha: float = 0.0,
     seed: int = SEED,
 ) -> pd.DataFrame:
-    has_weights = elo_alpha > 0.0 or cadence_alpha > 0.0
-
     default_voting = VotingRegressor(
         estimators=[
             ("xgboost", xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1)),
@@ -293,18 +245,16 @@ def compare_models_cv(
     )
 
     models = {
-        "Baseline": (DummyRegressor(strategy="mean"), False, False),
-        "Ridge": (Ridge(alpha=10.0, random_state=seed), True, has_weights),
-        "XGBoost": (xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1), False, has_weights),
-        "LightGBM": (lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1), False, has_weights),
-        "CatBoost": (CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0, thread_count=-1), False, has_weights),
-        "Voting (XGB+LGB+CB)": (default_voting, False, has_weights),
+        "Baseline": (DummyRegressor(strategy="mean"), False),
+        "Ridge": (Ridge(alpha=10.0, random_state=seed), True),
+        "XGBoost": (xgb.XGBRegressor(n_estimators=500, learning_rate=0.05, max_depth=6, random_state=seed, n_jobs=-1), False),
+        "LightGBM": (lgb.LGBMRegressor(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1, n_jobs=-1), False),
+        "CatBoost": (CatBoostRegressor(iterations=600, learning_rate=0.06, depth=6, random_seed=seed, verbose=0, thread_count=-1), False),
+        "Voting (XGB+LGB+CB)": (default_voting, False),
     }
-    if has_weights:
-        models["Baseline (pondérée)"] = (DummyRegressor(strategy="mean"), False, True)
 
     results = []
-    for name, (est, scale, use_w) in models.items():
+    for name, (est, scale) in models.items():
         res = run_group_cv(
             est,
             X_train,
@@ -312,7 +262,6 @@ def compare_models_cv(
             cv_folds,
             feature_cols,
             scale=scale,
-            use_sample_weight=use_w,
             seed=seed,
         )
 
@@ -321,38 +270,21 @@ def compare_models_cv(
             mlflow.log_params({
                 "model": name,
                 "scaled": scale,
-                "weighted": use_w,
-                "elo_weight_alpha": elo_alpha,
-                "cadence_weight_alpha": cadence_alpha,
                 "cv_folds": len(cv_folds),
                 "seed": seed,
             })
-            metrics_to_log = {
+            mlflow.log_metrics({
                 "cv_mae": res["mae"],
                 "cv_rmse": res["rmse"],
                 "cv_r2": res["r2"],
-            }
-            if has_weights:
-                metrics_to_log.update({
-                    "cv_mae_weighted": res["w_mae"],
-                    "cv_rmse_weighted": res["w_rmse"],
-                    "cv_r2_weighted": res["w_r2"],
-                })
-            mlflow.log_metrics(metrics_to_log)
+            })
 
-        row = {
+        results.append({
             "Modèle": name,
             "MAE (CV)": res["mae"],
             "RMSE (CV)": res["rmse"],
             "R² (CV)": res["r2"],
-        }
-        if has_weights:
-            row.update({
-                "MAE pond. (CV)": res["w_mae"],
-                "RMSE pond. (CV)": res["w_rmse"],
-                "R² pond. (CV)": res["w_r2"],
-            })
-        results.append(row)
+        })
 
     return pd.DataFrame(results).sort_values("MAE (CV)").reset_index(drop=True)
 
@@ -364,22 +296,15 @@ def optimize_model(
     feature_cols: list[str],
     model_type: str = "catboost",
     n_trials: int = 25,
-    elo_alpha: float = 0.5,
-    cadence_alpha: float = 0.0,
     seed: int = SEED,
     show_progress_bar: bool = True,
 ):
-    has_weights = elo_alpha > 0.0 or cadence_alpha > 0.0
-
     with mlflow.start_run(run_name=f"optuna_{model_type}"):
         mlflow.set_tag("stage", "optuna_tuning")
         mlflow.log_params({
             "model_type": model_type,
             "n_trials": n_trials,
             "cv_folds": len(cv_folds),
-            "weighted": has_weights,
-            "elo_weight_alpha": elo_alpha,
-            "cadence_weight_alpha": cadence_alpha,
             "seed": seed,
         })
 
@@ -393,19 +318,14 @@ def optimize_model(
                 cv_folds,
                 feature_cols,
                 scale=False,
-                use_sample_weight=has_weights,
                 seed=seed,
             )
             mae = res["mae"]
-            if has_weights:
-                trial.set_user_attr("cv_mae_weighted", res["w_mae"])
 
             with mlflow.start_run(run_name=f"trial_{trial.number}", nested=True):
                 mlflow.set_tag("stage", "optuna_trial")
                 mlflow.log_params({"model_type": model_type, **params})
                 mlflow.log_metric("cv_mae", mae)
-                if has_weights:
-                    mlflow.log_metric("cv_mae_weighted", res["w_mae"])
 
             return mae
 
@@ -414,10 +334,6 @@ def optimize_model(
 
         mlflow.log_params({f"best_{k}": v for k, v in study.best_params.items()})
         mlflow.log_metric("best_cv_mae", float(study.best_value))
-        if has_weights:
-            best_w_mae = study.best_trial.user_attrs.get("cv_mae_weighted")
-            if best_w_mae is not None:
-                mlflow.log_metric("best_cv_mae_weighted", float(best_w_mae))
 
     return study
 
@@ -445,70 +361,27 @@ def evaluate_on_test(
     best_params: dict | None = None,
     model_type: str = "catboost",
     estimator=None,
-    elo_alpha: float = 0.5,
-    cadence_alpha: float = 0.0,
     seed: int = SEED,
 ):
-    w_train = compute_sample_weights(y_train, X_train["time_category"], elo_alpha, cadence_alpha)
-    w_test = compute_sample_weights(y_test, X_test["time_category"], elo_alpha, cadence_alpha)
-
-    base_unw = DummyRegressor(strategy="mean").fit(X_train, y_train)
-    y_pred_base = base_unw.predict(X_test)
+    base = DummyRegressor(strategy="mean").fit(X_train, y_train)
+    y_pred_base = base.predict(X_test)
 
     target_cv = make_group_target_cv(X_train, y_train, groups_train, n_splits=5, seed=seed)
-    fit_kwargs = {"model__sample_weight": w_train} if w_train is not None else {}
     est = estimator if estimator is not None else build_estimator(model_type, best_params or {}, seed=seed)
     best_pipeline = Pipeline([
         ("prep", build_preprocessor(feature_cols, target_cv=target_cv, seed=seed)),
         ("model", est),
-    ]).fit(X_train, y_train, **fit_kwargs)
+    ]).fit(X_train, y_train)
 
     y_pred = best_pipeline.predict(X_test)
     model_label = MODEL_LABELS[model_type]
 
-    if w_train is not None and w_test is not None:
-        base_w = DummyRegressor(strategy="mean").fit(X_train, y_train, sample_weight=w_train)
-        y_pred_base_w = base_w.predict(X_test)
-        metrics_df = pd.DataFrame({
-            "Modèle": [f"{model_label} (Optimisé)", "Baseline", "Baseline (pondérée)"],
-            "MAE": [
-                mean_absolute_error(y_test, y_pred),
-                mean_absolute_error(y_test, y_pred_base),
-                mean_absolute_error(y_test, y_pred_base_w),
-            ],
-            "RMSE": [
-                root_mean_squared_error(y_test, y_pred),
-                root_mean_squared_error(y_test, y_pred_base),
-                root_mean_squared_error(y_test, y_pred_base_w),
-            ],
-            "R²": [
-                r2_score(y_test, y_pred),
-                r2_score(y_test, y_pred_base),
-                r2_score(y_test, y_pred_base_w),
-            ],
-            "MAE pond.": [
-                mean_absolute_error(y_test, y_pred, sample_weight=w_test),
-                mean_absolute_error(y_test, y_pred_base, sample_weight=w_test),
-                mean_absolute_error(y_test, y_pred_base_w, sample_weight=w_test),
-            ],
-            "RMSE pond.": [
-                root_mean_squared_error(y_test, y_pred, sample_weight=w_test),
-                root_mean_squared_error(y_test, y_pred_base, sample_weight=w_test),
-                root_mean_squared_error(y_test, y_pred_base_w, sample_weight=w_test),
-            ],
-            "R² pond.": [
-                r2_score(y_test, y_pred, sample_weight=w_test),
-                r2_score(y_test, y_pred_base, sample_weight=w_test),
-                r2_score(y_test, y_pred_base_w, sample_weight=w_test),
-            ],
-        })
-    else:
-        metrics_df = pd.DataFrame({
-            "Modèle": [f"{model_label} (Optimisé)", "Baseline"],
-            "MAE": [mean_absolute_error(y_test, y_pred), mean_absolute_error(y_test, y_pred_base)],
-            "RMSE": [root_mean_squared_error(y_test, y_pred), root_mean_squared_error(y_test, y_pred_base)],
-            "R²": [r2_score(y_test, y_pred), r2_score(y_test, y_pred_base)],
-        })
+    metrics_df = pd.DataFrame({
+        "Modèle": [f"{model_label} (Optimisé)", "Baseline"],
+        "MAE": [mean_absolute_error(y_test, y_pred), mean_absolute_error(y_test, y_pred_base)],
+        "RMSE": [root_mean_squared_error(y_test, y_pred), root_mean_squared_error(y_test, y_pred_base)],
+        "R²": [r2_score(y_test, y_pred), r2_score(y_test, y_pred_base)],
+    })
 
     eval_df = X_test.assign(
         time_category=pd.Categorical(X_test["time_category"], categories=CADENCE_ORDER, ordered=True),
@@ -526,21 +399,17 @@ def train_and_save_final_model(
     best_pipeline: Pipeline,
     feature_cols: list[str],
     model_path: Path | str = MODEL_PATH,
-    elo_alpha: float = 0.0,
-    cadence_alpha: float = 0.0,
     seed: int = SEED,
 ) -> Pipeline:
     X_all = df[feature_cols]
     y_all = df["target_elo"].values
     g_all = df["player_name"].values
-    w_all = compute_sample_weights(y_all, df["time_category"], elo_alpha, cadence_alpha)
     target_cv = make_group_target_cv(X_all, y_all, g_all, n_splits=5, seed=seed)
-    fit_kwargs = {"model__sample_weight": w_all} if w_all is not None else {}
 
     final_pipeline = Pipeline([
         ("prep", build_preprocessor(feature_cols, target_cv=target_cv, seed=seed)),
         ("model", clone(best_pipeline.named_steps["model"])),
-    ]).fit(X_all, y_all, **fit_kwargs)
+    ]).fit(X_all, y_all)
 
     model_path = Path(model_path)
     model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -576,8 +445,6 @@ def main(
     skip_cv: bool = False,
     dataset_path: Path | str = DATASET_PATH,
     model_path: Path | str = MODEL_PATH,
-    weight_alpha: float = 0.5,
-    cadence_weight_alpha: float = 0.0,
     model_type: str = "catboost",
     ensemble_models: list[str] | None = None,
     ensemble_weights: list[float] | None = None,
@@ -585,7 +452,6 @@ def main(
     np.random.seed(SEED)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
     model_label = MODEL_LABELS[model_type]
-    has_weights = weight_alpha > 0.0 or cadence_weight_alpha > 0.0
 
     dataset_path = Path(dataset_path)
     if not dataset_path.exists():
@@ -597,20 +463,11 @@ def main(
 
     print(f"Dataset chargé : {len(df)} profils ({len(X_train)} train / {len(X_test)} test)")
 
-    w_train_preview = compute_sample_weights(y_train, X_train["time_category"], weight_alpha, cadence_weight_alpha)
-    if w_train_preview is not None:
-        print(
-            f"Pondération active (elo_alpha={weight_alpha}, cadence_alpha={cadence_weight_alpha}) : "
-            f"poids min={w_train_preview.min():.2f}, max={w_train_preview.max():.2f} (recalculés par pli en CV)"
-        )
-
     cv_folds = prepare_cv_folds(
         X_train,
         y_train,
         groups_train,
         strat_train,
-        elo_alpha=weight_alpha,
-        cadence_alpha=cadence_weight_alpha,
         n_splits=5,
         seed=SEED,
     )
@@ -622,14 +479,11 @@ def main(
             y_train,
             cv_folds,
             feature_cols,
-            elo_alpha=weight_alpha,
-            cadence_alpha=cadence_weight_alpha,
             seed=SEED,
         )
         print("\nComparaison des modèles (CV 5 folds) :")
         print(cv_df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
 
-    best_cv_mae_weighted = None
     if model_type == "ensemble":
         if not ensemble_models or len(ensemble_models) < 2:
             raise ValueError("Spécifiez au moins 2 fichiers .joblib avec --ensemble-models.")
@@ -641,15 +495,10 @@ def main(
             cv_folds,
             feature_cols,
             scale=False,
-            use_sample_weight=has_weights,
             seed=SEED,
         )
         best_cv_mae = res["mae"]
-        if has_weights:
-            best_cv_mae_weighted = res["w_mae"]
-            print(f"\nMAE {model_label} (CV 5 folds) : {best_cv_mae:.2f} Elo (pondérée : {best_cv_mae_weighted:.2f} Elo)")
-        else:
-            print(f"\nMAE {model_label} (CV 5 folds) : {best_cv_mae:.2f} Elo")
+        print(f"\nMAE {model_label} (CV 5 folds) : {best_cv_mae:.2f} Elo")
 
         best_params = {
             "ensemble_models": ",".join(Path(p).name for p in ensemble_models),
@@ -665,8 +514,6 @@ def main(
             feature_cols,
             model_type="ensemble",
             estimator=ensemble_est,
-            elo_alpha=weight_alpha,
-            cadence_alpha=cadence_weight_alpha,
             seed=SEED,
         )
     else:
@@ -677,18 +524,11 @@ def main(
             feature_cols,
             model_type=model_type,
             n_trials=n_trials,
-            elo_alpha=weight_alpha,
-            cadence_alpha=cadence_weight_alpha,
             seed=SEED,
         )
         best_cv_mae = float(study.best_value)
         best_params = study.best_params
-        if has_weights:
-            best_cv_mae_weighted = study.best_trial.user_attrs.get("cv_mae_weighted")
-        if has_weights and best_cv_mae_weighted is not None:
-            print(f"\nMeilleur MAE Optuna {model_label} (CV) : {best_cv_mae:.1f} Elo (pondérée : {best_cv_mae_weighted:.1f} Elo)")
-        else:
-            print(f"\nMeilleur MAE Optuna {model_label} (CV) : {best_cv_mae:.1f} Elo")
+        print(f"\nMeilleur MAE Optuna {model_label} (CV) : {best_cv_mae:.1f} Elo")
         print("Meilleurs hyperparamètres :", best_params)
 
         best_pipeline, metrics_df, eval_df = evaluate_on_test(
@@ -700,8 +540,6 @@ def main(
             feature_cols,
             best_params=best_params,
             model_type=model_type,
-            elo_alpha=weight_alpha,
-            cadence_alpha=cadence_weight_alpha,
             seed=SEED,
         )
 
@@ -714,8 +552,6 @@ def main(
         best_pipeline,
         feature_cols,
         model_path=model_path,
-        elo_alpha=weight_alpha,
-        cadence_alpha=cadence_weight_alpha,
         seed=SEED,
     )
 
@@ -724,8 +560,6 @@ def main(
         mlflow.log_params({
             "model_type": model_type,
             **best_params,
-            "weight_alpha": weight_alpha,
-            "cadence_weight_alpha": cadence_weight_alpha,
             "dataset": dataset_path.name,
             "seed": SEED,
             "n_profiles": len(df),
@@ -736,23 +570,13 @@ def main(
 
         opt_row = metrics_df.loc[metrics_df["Modèle"] == f"{model_label} (Optimisé)"].iloc[0]
         base_row = metrics_df.loc[metrics_df["Modèle"] == "Baseline"].iloc[0]
-        final_metrics = {
+        mlflow.log_metrics({
             "best_cv_mae": best_cv_mae,
             "test_mae": float(opt_row["MAE"]),
             "test_rmse": float(opt_row["RMSE"]),
             "test_r2": float(opt_row["R²"]),
             "baseline_test_mae": float(base_row["MAE"]),
-        }
-        if has_weights and best_cv_mae_weighted is not None:
-            base_w_row = metrics_df.loc[metrics_df["Modèle"] == "Baseline (pondérée)"].iloc[0]
-            final_metrics.update({
-                "best_cv_mae_weighted": float(best_cv_mae_weighted),
-                "test_mae_weighted": float(opt_row["MAE pond."]),
-                "test_rmse_weighted": float(opt_row["RMSE pond."]),
-                "test_r2_weighted": float(opt_row["R² pond."]),
-                "baseline_weighted_test_mae": float(base_w_row["MAE pond."]),
-            })
-        mlflow.log_metrics(final_metrics)
+        })
 
         for _, row in mae_cadence.iterrows():
             cad_key = re.sub(r"[^a-zA-Z0-9_-]", "_", str(row["Cadence"]).lower())
@@ -763,8 +587,6 @@ def main(
                 "model_type": model_type,
                 "features": feature_cols,
                 "best_params": best_params,
-                "weight_alpha": weight_alpha,
-                "cadence_weight_alpha": cadence_weight_alpha,
             },
             "model_metadata.json",
         )
@@ -807,18 +629,6 @@ if __name__ == "__main__":
     parser.add_argument("--dataset", default=str(DATASET_PATH), help="Chemin du dataset .parquet")
     parser.add_argument("--model", default=str(MODEL_PATH), help="Chemin de sortie du modèle .joblib")
     parser.add_argument(
-        "--weight-alpha",
-        type=float,
-        default=0.5,
-        help="Exposant de pondération douce par tranche d'Elo (0 = désactivé, défaut : 0.5)",
-    )
-    parser.add_argument(
-        "--cadence-weight-alpha",
-        type=float,
-        default=0.0,
-        help="Exposant de pondération douce par cadence (0 = désactivé, défaut : 0.0)",
-    )
-    parser.add_argument(
         "--model-type",
         choices=list(MODEL_LABELS.keys()),
         default="catboost",
@@ -843,8 +653,6 @@ if __name__ == "__main__":
         skip_cv=args.skip_cv,
         dataset_path=args.dataset,
         model_path=args.model,
-        weight_alpha=args.weight_alpha,
-        cadence_weight_alpha=args.cadence_weight_alpha,
         model_type=args.model_type,
         ensemble_models=args.ensemble_models,
         ensemble_weights=args.ensemble_weights,
