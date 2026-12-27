@@ -4,7 +4,7 @@ import chess.pgn
 import numpy as np
 import pandas as pd
 
-from src.config import MIN_PLIES
+from src.config import ELO_BINS, ELO_LABELS, MAX_ELO_DIFF, MIN_PLIES
 
 PIECE_VALUES = {
     chess.PAWN: 1,
@@ -18,6 +18,15 @@ KEY_STD_COLS = ["acpl", "acpl_opening", "accuracy_pct"]
 TERM_CATEGORIES = ["Nulle", "Abandon", "Temps écoulé", "Échec et mat"]
 
 NON_PAWN_PIECES = (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+
+
+def get_elo_band(elo: float) -> str:
+    """Retourne le libellé de la tranche d'Elo correspondant à la valeur donnée."""
+    for lo, hi, label in zip(ELO_BINS[:-1], ELO_BINS[1:], ELO_LABELS):
+        if lo <= elo < hi:
+            return label
+    return ELO_LABELS[-1]
+
 
 def count_non_pawn_material(board: chess.Board) -> int:
     return sum(
@@ -68,6 +77,7 @@ def win_loss_to_accuracy(win_loss: float) -> float:
     raw = 103.1668100711649 * math.exp(-0.04354415386753951 * win_loss) - 3.166924740191411 + 1.0
     return float(np.clip(raw, 0.0, 100.0))
 
+
 def compute_lichess_game_accuracy(
     win_pcts_white: list[float],
     move_accs_all: list[tuple[bool, float]],
@@ -98,7 +108,14 @@ def compute_lichess_game_accuracy(
     return result
 
 
-def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_elo: bool = True, default_classical: bool = False):
+def extract_features_from_game(
+    game: chess.pgn.Game,
+    game_id: int = 0,
+    require_elo: bool = True,
+    default_classical: bool = False,
+    min_plies: int = MIN_PLIES,
+    max_elo_diff: int | None = MAX_ELO_DIFF,
+):
     """Extrait les variables tabulaires d'une partie pour les Blancs et les Noirs."""
     h = game.headers
     if h.get("Variant", "Standard") != "Standard" or h.get("Result") not in RES_MAP:
@@ -116,6 +133,8 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
             return None
         rating_diffs = h.get("WhiteRatingDiff", "") + h.get("BlackRatingDiff", "")
         if "?" in rating_diffs or not all(400 <= e <= 3200 for e in elos.values()):
+            return None
+        if max_elo_diff is not None and abs(elos[chess.WHITE] - elos[chess.BLACK]) > max_elo_diff:
             return None
 
     base_t, inc, _, cat = parse_time_control(h.get("TimeControl", ""), default_classical=default_classical)
@@ -198,7 +217,7 @@ def extract_features_from_game(game: chess.pgn.Game, game_id: int = 0, require_e
 
         prev_capture_sq = move.to_square if is_capture else None
 
-    if ply < MIN_PLIES or eval_count < ply * 0.7:
+    if ply < min_plies or eval_count < ply * 0.7:
         return None
 
     raw_term = h.get("Termination", "").lower()

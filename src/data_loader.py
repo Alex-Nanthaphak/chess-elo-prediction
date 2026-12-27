@@ -16,15 +16,35 @@ import requests
 from tqdm import tqdm
 
 from src.config import (
+    COLLECT_MIN_PLIES,
     DATASET_PATH,
+    ELO_BINS,
+    ELO_LABELS,
+    ELO_PREFILTER_MARGIN,
+    ELO_QUOTAS,
     GAMES_PER_PLAYER,
-    LICHESS_URL,
+    LICHESS_URLS,
+    MAX_ELO_DIFF,
     MAX_RAW_GAMES_TO_SCAN,
-    PLAYER_QUOTAS,
 )
-from src.features import aggregate_player_profiles, extract_features_from_game, parse_time_control
+from src.features import (
+    aggregate_player_profiles,
+    extract_features_from_game,
+    get_elo_band,
+    parse_time_control,
+)
 
 API_USER_AGENT = "ChessEloPredictor (FastAPI & Streamlit portfolio app)"
+
+RE_TIME_CONTROL = re.compile(r'\[TimeControl "([^"]+)"\]')
+RE_WHITE = re.compile(r'\[White "([^"]+)"\]')
+RE_BLACK = re.compile(r'\[Black "([^"]+)"\]')
+RE_WHITE_ELO = re.compile(r'\[WhiteElo "(\d+)"\]')
+RE_BLACK_ELO = re.compile(r'\[BlackElo "(\d+)"\]')
+RE_VARIANT = re.compile(r'\[Variant "([^"]+)"\]')
+RE_TERMINATION = re.compile(r'\[Termination "([^"]+)"\]')
+RE_BOT_TITLE = re.compile(r'\[(?:White|Black)Title "BOT"\]')
+RE_PROVISIONAL = re.compile(r'\[(?:White|Black)RatingDiff "[^"]*\?[^"]*"\]')
 
 
 def iter_annotated_raw_pgns(text_stream):
@@ -117,6 +137,51 @@ def _save_checkpoint(ckpt_path: Path, state: dict) -> None:
     os.replace(tmp_path, ckpt_path)
 
 
+def flatten_quotas(elo_quotas: dict[str, dict[str, int]]) -> dict[tuple[str, str], int]:
+    return {
+        (cat, band): quota
+        for cat, bands in elo_quotas.items()
+        for band, quota in bands.items()
+    }
+
+
+def get_open_intervals(
+    cat: str,
+    complete_counts: dict[tuple[str, str], int],
+    collect_quotas: dict[tuple[str, str], int],
+) -> list[tuple[float, float]]:
+    return [
+        (lo, hi)
+        for lo, hi, label in zip(ELO_BINS[:-1], ELO_BINS[1:], ELO_LABELS)
+        if complete_counts.get((cat, label), 0) < collect_quotas.get((cat, label), 0)
+    ]
+
+
+def is_elo_near_open_band(
+    elo: float,
+    open_intervals: list[tuple[float, float]],
+    margin: int,
+) -> bool:
+    return any((lo - margin) <= elo < (hi + margin) for lo, hi in open_intervals)
+
+
+def all_quotas_filled(
+    complete_counts: dict[tuple[str, str], int],
+    collect_quotas: dict[tuple[str, str], int],
+) -> bool:
+    return all(complete_counts[k] >= q for k, q in collect_quotas.items())
+
+
+def cat_totals(
+    complete_counts: dict[tuple[str, str], int],
+    categories,
+) -> dict[str, int]:
+    return {
+        cat: sum(complete_counts.get((cat, band), 0) for band in ELO_LABELS)
+        for cat in categories
+    }
+
+
 def fetch_flagged_players(usernames: list[str], batch_size: int = 300) -> tuple[set[str], set[str]]:
     """Retourne (joueurs_tos_violation, comptes_bots) en minuscules via l'API Lichess."""
     tos_flagged: set[str] = set()
@@ -165,9 +230,9 @@ def fetch_flagged_players(usernames: list[str], batch_size: int = 300) -> tuple[
 
 def clean_and_trim_profiles(
     df: pd.DataFrame,
-    target_quotas: dict[str, int],
+    target_quotas: dict[str, dict[str, int]],
 ) -> pd.DataFrame:
-    """Retire les comptes bannis/BOT via l'API Lichess puis tronque aux quotas exacts."""
+    """Retire les comptes bannis/BOT via l'API Lichess puis tronque aux quotas (cadence, tranche Elo)."""
     unique_users = df["player_name"].dropna().astype(str).unique().tolist()
     if not unique_users:
         return df
@@ -176,6 +241,7 @@ def clean_and_trim_profiles(
     excluded = tos_flagged | bots
 
     df_clean = df[~df["player_name"].str.lower().isin(excluded)].copy()
+    df_clean["elo_band"] = df_clean["target_elo"].apply(get_elo_band)
 
     print(f"Joueurs uniques vérifiés  : {len(unique_users)}")
     print(f"Comptes ToS violation     : {len(tos_flagged)} ({len(tos_flagged) / len(unique_users):.2%})")
@@ -183,35 +249,45 @@ def clean_and_trim_profiles(
     print(f"Profils sains disponibles : {len(df_clean)} / {len(df)}")
 
     parts = []
-    for cat, quota in target_quotas.items():
-        sub = df_clean[df_clean["time_category"] == cat]
-        if len(sub) < quota:
-            print(f"[Attention] Quota {cat} incomplet après nettoyage : {len(sub)}/{quota}")
-        parts.append(sub.head(quota))
+    for cat, band_quotas in target_quotas.items():
+        for band, quota in band_quotas.items():
+            sub = df_clean[(df_clean["time_category"] == cat) & (df_clean["elo_band"] == band)]
+            if len(sub) < quota:
+                print(f"[Attention] Quota ({cat}, {band}) incomplet après nettoyage : {len(sub)}/{quota}")
+            parts.append(sub.head(quota))
 
-    return pd.concat(parts, ignore_index=True)
+    return pd.concat(parts, ignore_index=True).drop(columns=["elo_band"])
 
 
 def collect_dataset(
     dataset_path: Path | str = DATASET_PATH,
-    lichess_url: str = LICHESS_URL,
+    lichess_urls: list[str] = LICHESS_URLS,
     games_per_player: int = GAMES_PER_PLAYER,
-    player_quotas: dict[str, int] = PLAYER_QUOTAS,
+    elo_quotas: dict[str, dict[str, int]] = ELO_QUOTAS,
     max_raw_games: int = MAX_RAW_GAMES_TO_SCAN,
+    min_plies: int = COLLECT_MIN_PLIES,
+    max_elo_diff: int | None = MAX_ELO_DIFF,
+    elo_prefilter_margin: int = ELO_PREFILTER_MARGIN,
     clean_banned: bool = True,
-    overcollect_ratio: float = 0.10,
-    checkpoint_every: int = 100,
+    overcollect_ratio: float = 0.12,
+    checkpoint_every: int = 250,
+    finalize: bool = False,
     show_progress: bool = True,
-) -> pd.DataFrame:
+) -> pd.DataFrame | None:
     dataset_path = Path(dataset_path)
     if dataset_path.exists():
         print(f"Dataset déjà présent : {dataset_path}")
         return pd.read_parquet(dataset_path)
 
+    lichess_urls = list(lichess_urls)
+    if not lichess_urls:
+        raise ValueError("Aucune archive Lichess spécifiée dans lichess_urls.")
+
     raw_path = dataset_path.with_suffix(".raw.parquet")
+    base_quotas = flatten_quotas(elo_quotas)
     collect_quotas = {
-        cat: math.ceil(q * (1.0 + overcollect_ratio)) if clean_banned else q
-        for cat, q in player_quotas.items()
+        key: math.ceil(q * (1.0 + overcollect_ratio)) if clean_banned else q
+        for key, q in base_quotas.items()
     }
 
     if raw_path.exists():
@@ -221,129 +297,276 @@ def collect_dataset(
         import zstandard as zstd
 
         ckpt_path = dataset_path.with_suffix(".checkpoint.pkl")
-        complete_counts = {cat: 0 for cat in collect_quotas}
+        complete_counts = {key: 0 for key in collect_quotas}
         player_rows = defaultdict(list)
         done_pairs = set()
         final_rows = []
         game_id = 0
+        url_index = 0
         last_scanned = 0
 
         if ckpt_path.exists():
             with open(ckpt_path, "rb") as f:
                 state = pickle.load(f)
+            state_urls = list(state.get("lichess_urls", []))
+            prefix_ok = (
+                len(state_urls) <= len(lichess_urls)
+                and lichess_urls[: len(state_urls)] == state_urls
+            )
             if (
-                state.get("lichess_url") == lichess_url
+                prefix_ok
                 and state.get("games_per_player") == games_per_player
                 and state.get("collect_quotas") == collect_quotas
+                and state.get("min_plies") == min_plies
+                and state.get("max_elo_diff") == max_elo_diff
             ):
                 complete_counts = state["complete_counts"]
                 player_rows = defaultdict(list, state["player_rows"])
                 done_pairs = state["done_pairs"]
                 final_rows = state["final_rows"]
                 game_id = state["game_id"]
+                url_index = state["url_index"]
                 last_scanned = state["last_scanned"]
                 print(
                     f"Reprise depuis le checkpoint : {sum(complete_counts.values())} profils déjà collectés "
-                    f"({last_scanned:,} parties annotées à sauter)."
+                    f"(archive {url_index + 1}/{len(lichess_urls)}, {last_scanned:,} parties annotées à sauter)."
+                )
+            else:
+                print(
+                    "[Info] Checkpoint existant incompatible avec la configuration actuelle "
+                    "(URLs, quotas ou filtres modifiés). Redémarrage depuis zéro."
                 )
 
-        resume_scanned = last_scanned
-        completed_since_ckpt = 0
+        start_url_index = url_index
+        start_last_scanned = last_scanned
         total_to_collect = sum(collect_quotas.values())
+        open_intervals_by_cat = {
+            cat: get_open_intervals(cat, complete_counts, collect_quotas)
+            for cat in elo_quotas
+        }
 
         def persist_state() -> None:
             _save_checkpoint(
                 ckpt_path,
                 {
-                    "lichess_url": lichess_url,
+                    "lichess_urls": lichess_urls,
                     "games_per_player": games_per_player,
                     "collect_quotas": collect_quotas,
+                    "min_plies": min_plies,
+                    "max_elo_diff": max_elo_diff,
                     "complete_counts": complete_counts,
                     "player_rows": dict(player_rows),
                     "done_pairs": done_pairs,
                     "final_rows": final_rows,
                     "game_id": game_id,
+                    "url_index": url_index,
                     "last_scanned": last_scanned,
                 },
             )
 
-        try:
-            with ResumableHTTPStream(lichess_url, user_agent=API_USER_AGENT) as http_stream:
-                with zstd.ZstdDecompressor().stream_reader(http_stream) as reader, tqdm(
-                    total=total_to_collect,
-                    initial=sum(complete_counts.values()),
-                    desc="Reprise (avance rapide)" if resume_scanned > 0 else f"Profils ({games_per_player} parties/joueur)",
-                    disable=not show_progress,
-                ) as pbar:
-                    pbar.set_postfix(complete_counts)
-                    stream = io.TextIOWrapper(io.BufferedReader(reader), encoding="utf-8", errors="replace")
+        with tqdm(
+            total=total_to_collect,
+            initial=sum(complete_counts.values()),
+            desc=f"Profils ({games_per_player} parties/joueur)",
+            disable=not show_progress,
+        ) as pbar:
+            pbar.set_postfix(cat_totals(complete_counts, elo_quotas.keys()))
 
-                    for scanned, raw_pgn in enumerate(iter_annotated_raw_pgns(stream), 1):
-                        if scanned <= resume_scanned:
-                            if scanned % 50_000 == 0:
-                                pbar.set_postfix_str(f"avance rapide {scanned:,}/{resume_scanned:,}")
-                            continue
-                        if resume_scanned > 0 and scanned == resume_scanned + 1:
-                            pbar.set_description(f"Profils ({games_per_player} parties/joueur)")
-                            pbar.set_postfix(complete_counts)
+            for url_idx in range(start_url_index, len(lichess_urls)):
+                if all_quotas_filled(complete_counts, collect_quotas):
+                    break
 
-                        if scanned > max_raw_games or all(
-                            complete_counts[c] >= q for c, q in collect_quotas.items()
-                        ):
-                            break
+                current_url = lichess_urls[url_idx]
+                url_index = url_idx
+                resume_scanned = start_last_scanned if url_idx == start_url_index else 0
+                last_scanned = resume_scanned
+                completed_since_ckpt = 0
 
-                        tc = re.search(r'\[TimeControl "([^"]+)"\]', raw_pgn)
-                        cat = parse_time_control(tc.group(1))[3] if tc else "Unknown"
-                        if cat not in collect_quotas or complete_counts[cat] >= collect_quotas[cat]:
-                            last_scanned = scanned
-                            continue
+                tqdm.write(f"[Archive {url_idx + 1}/{len(lichess_urls)}] {current_url}")
+                if resume_scanned > 0:
+                    pbar.set_description(f"Reprise archive {url_idx + 1}/{len(lichess_urls)}")
+                else:
+                    pbar.set_description(f"Archive {url_idx + 1}/{len(lichess_urls)} ({games_per_player} parties/joueur)")
+                    pbar.set_postfix(cat_totals(complete_counts, elo_quotas.keys()))
 
-                        w = re.search(r'\[White "([^"]+)"\]', raw_pgn)
-                        b = re.search(r'\[Black "([^"]+)"\]', raw_pgn)
-                        if not (w and b):
-                            last_scanned = scanned
-                            continue
-                        if (w.group(1), cat) in done_pairs and (b.group(1), cat) in done_pairs:
-                            last_scanned = scanned
-                            continue
+                try:
+                    with ResumableHTTPStream(current_url, user_agent=API_USER_AGENT) as http_stream:
+                        with zstd.ZstdDecompressor().stream_reader(http_stream) as reader:
+                            stream = io.TextIOWrapper(io.BufferedReader(reader), encoding="utf-8", errors="replace")
 
-                        game = chess.pgn.read_game(io.StringIO(raw_pgn))
-                        extracted = extract_features_from_game(game, game_id=game_id) if game else None
-                        if not extracted:
-                            last_scanned = scanned
-                            continue
-                        game_id += 1
+                            for scanned, raw_pgn in enumerate(iter_annotated_raw_pgns(stream), 1):
+                                if scanned <= resume_scanned:
+                                    if scanned % 50_000 == 0:
+                                        pbar.set_postfix_str(f"avance rapide {scanned:,}/{resume_scanned:,}")
+                                    continue
+                                if resume_scanned > 0 and scanned == resume_scanned + 1:
+                                    pbar.set_description(
+                                        f"Archive {url_idx + 1}/{len(lichess_urls)} ({games_per_player} parties/joueur)"
+                                    )
+                                    pbar.set_postfix(cat_totals(complete_counts, elo_quotas.keys()))
 
-                        for row in extracted:
-                            key = (row["player_name"], cat)
-                            if key in done_pairs or complete_counts[cat] >= collect_quotas[cat]:
-                                continue
-                            player_rows[key].append(row)
-                            if len(player_rows[key]) == games_per_player:
-                                final_rows.extend(player_rows.pop(key))
-                                done_pairs.add(key)
-                                complete_counts[cat] += 1
-                                completed_since_ckpt += 1
-                                pbar.update(1)
-                                if complete_counts[cat] == collect_quotas[cat]:
-                                    for k in [k for k in player_rows if k[1] == cat]:
-                                        del player_rows[k]
-                                    pbar.set_postfix(complete_counts)
-                                elif sum(complete_counts.values()) % 25 == 0:
-                                    pbar.set_postfix(complete_counts)
+                                if scanned > max_raw_games or all_quotas_filled(complete_counts, collect_quotas):
+                                    break
 
-                        last_scanned = scanned
-                        if completed_since_ckpt >= checkpoint_every:
-                            persist_state()
-                            completed_since_ckpt = 0
-        except BaseException as exc:
-            if last_scanned > resume_scanned or completed_since_ckpt > 0:
+                                tc_m = RE_TIME_CONTROL.search(raw_pgn)
+                                cat = parse_time_control(tc_m.group(1))[3] if tc_m else "Unknown"
+                                open_intervals = open_intervals_by_cat.get(cat)
+                                if not open_intervals:
+                                    last_scanned = scanned
+                                    continue
+
+                                if RE_BOT_TITLE.search(raw_pgn) or RE_PROVISIONAL.search(raw_pgn):
+                                    last_scanned = scanned
+                                    continue
+                                var_m = RE_VARIANT.search(raw_pgn)
+                                if var_m and var_m.group(1) != "Standard":
+                                    last_scanned = scanned
+                                    continue
+                                term_m = RE_TERMINATION.search(raw_pgn)
+                                if term_m and "rules infraction" in term_m.group(1).lower():
+                                    last_scanned = scanned
+                                    continue
+
+                                we_m = RE_WHITE_ELO.search(raw_pgn)
+                                be_m = RE_BLACK_ELO.search(raw_pgn)
+                                if not (we_m and be_m):
+                                    last_scanned = scanned
+                                    continue
+                                w_elo, b_elo = int(we_m.group(1)), int(be_m.group(1))
+                                if not (400 <= w_elo <= 3200 and 400 <= b_elo <= 3200):
+                                    last_scanned = scanned
+                                    continue
+                                if max_elo_diff is not None and abs(w_elo - b_elo) > max_elo_diff:
+                                    last_scanned = scanned
+                                    continue
+
+                                w_m = RE_WHITE.search(raw_pgn)
+                                b_m = RE_BLACK.search(raw_pgn)
+                                if not (w_m and b_m):
+                                    last_scanned = scanned
+                                    continue
+                                w_key = (w_m.group(1), cat)
+                                b_key = (b_m.group(1), cat)
+                                w_ok = (w_key not in done_pairs) and (
+                                    w_key in player_rows or is_elo_near_open_band(w_elo, open_intervals, elo_prefilter_margin)
+                                )
+                                b_ok = (b_key not in done_pairs) and (
+                                    b_key in player_rows or is_elo_near_open_band(b_elo, open_intervals, elo_prefilter_margin)
+                                )
+                                if not (w_ok or b_ok):
+                                    last_scanned = scanned
+                                    continue
+
+                                game = chess.pgn.read_game(io.StringIO(raw_pgn))
+                                extracted = (
+                                    extract_features_from_game(
+                                        game,
+                                        game_id=game_id,
+                                        min_plies=min_plies,
+                                        max_elo_diff=max_elo_diff,
+                                    )
+                                    if game
+                                    else None
+                                )
+                                if not extracted:
+                                    last_scanned = scanned
+                                    continue
+                                game_id += 1
+
+                                for row in extracted:
+                                    key = (row["player_name"], cat)
+                                    current_open = open_intervals_by_cat[cat]
+                                    if key in done_pairs or not current_open:
+                                        continue
+                                    if key not in player_rows and not is_elo_near_open_band(
+                                        row["target_elo"], current_open, elo_prefilter_margin
+                                    ):
+                                        continue
+
+                                    player_rows[key].append(row)
+                                    if len(player_rows[key]) == games_per_player:
+                                        rows = player_rows.pop(key)
+                                        mean_elo = sum(r["target_elo"] for r in rows) / games_per_player
+                                        band = get_elo_band(mean_elo)
+                                        done_pairs.add(key)
+
+                                        if complete_counts[(cat, band)] < collect_quotas[(cat, band)]:
+                                            final_rows.extend(rows)
+                                            complete_counts[(cat, band)] += 1
+                                            completed_since_ckpt += 1
+                                            pbar.update(1)
+
+                                            if complete_counts[(cat, band)] == collect_quotas[(cat, band)]:
+                                                updated_open = get_open_intervals(cat, complete_counts, collect_quotas)
+                                                open_intervals_by_cat[cat] = updated_open
+                                                if not updated_open:
+                                                    for k in [k for k in player_rows if k[1] == cat]:
+                                                        del player_rows[k]
+                                                else:
+                                                    prune_margin = elo_prefilter_margin + 100
+                                                    to_drop = [
+                                                        k for k, p_rows in player_rows.items()
+                                                        if k[1] == cat
+                                                        and len(p_rows) >= 3
+                                                        and not is_elo_near_open_band(
+                                                            sum(r["target_elo"] for r in p_rows) / len(p_rows),
+                                                            updated_open,
+                                                            prune_margin,
+                                                        )
+                                                    ]
+                                                    for k in to_drop:
+                                                        del player_rows[k]
+                                                tqdm.write(
+                                                    f"[Quota atteint] {cat} {band} : "
+                                                    f"{complete_counts[(cat, band)]}/{collect_quotas[(cat, band)]}"
+                                                )
+                                                pbar.set_postfix(cat_totals(complete_counts, elo_quotas.keys()))
+                                            elif sum(complete_counts.values()) % 25 == 0:
+                                                pbar.set_postfix(cat_totals(complete_counts, elo_quotas.keys()))
+
+                                last_scanned = scanned
+                                if completed_since_ckpt >= checkpoint_every:
+                                    persist_state()
+                                    completed_since_ckpt = 0
+                except BaseException as exc:
+                    if last_scanned > resume_scanned or completed_since_ckpt > 0:
+                        persist_state()
+                        print(
+                            f"\nCollecte interrompue ({type(exc).__name__}). "
+                            f"Checkpoint sauvegardé ({sum(complete_counts.values())}/{total_to_collect} profils, "
+                            f"archive {url_index + 1}/{len(lichess_urls)}) dans {ckpt_path}."
+                        )
+                    raise
+
+                if all_quotas_filled(complete_counts, collect_quotas):
+                    break
+
+                url_index = url_idx + 1
+                last_scanned = 0
                 persist_state()
-                print(
-                    f"\nCollecte interrompue ({type(exc).__name__}). "
-                    f"Checkpoint sauvegardé ({sum(complete_counts.values())} profils) dans {ckpt_path}."
+                tqdm.write(
+                    f"[Archive {url_idx + 1}/{len(lichess_urls)} terminée] "
+                    f"{sum(complete_counts.values())}/{total_to_collect} profils collectés."
                 )
-            raise
+
+        if not all_quotas_filled(complete_counts, collect_quotas):
+            missing = [
+                f"{cat} {band}: {complete_counts[(cat, band)]}/{collect_quotas[(cat, band)]}"
+                for (cat, band) in collect_quotas
+                if complete_counts[(cat, band)] < collect_quotas[(cat, band)]
+            ]
+            if not finalize:
+                print("\nQuotas incomplets après lecture de toutes les archives configurées :")
+                for line in missing:
+                    print(f"  - {line}")
+                print(
+                    f"\nCheckpoint conservé dans {ckpt_path}.\n"
+                    "  • Pour continuer sur un mois supplémentaire : ajoutez une URL à LICHESS_URLS "
+                    "(ou passez --extra-urls <url>) puis relancez.\n"
+                    "  • Pour finaliser malgré tout avec les profils déjà collectés : relancez avec --finalize."
+                )
+                return None
+            print(f"\n[Finalisation partielle] {len(missing)} cellule(s) sous le quota de surcollecte.")
 
         if not final_rows:
             raise RuntimeError("Aucun profil complet n'a pu être collecté.")
@@ -356,7 +579,7 @@ def collect_dataset(
         print(f"Dataset brut sauvegardé : {raw_path} ({len(df_raw)} profils)")
 
     if clean_banned:
-        df_final = clean_and_trim_profiles(df_raw, target_quotas=player_quotas)
+        df_final = clean_and_trim_profiles(df_raw, target_quotas=elo_quotas)
     else:
         df_final = df_raw
 
@@ -437,17 +660,47 @@ def fetch_chesscom_avatar(username: str) -> str | None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Collecte et nettoyage du dataset Lichess.")
+    parser = argparse.ArgumentParser(description="Collecte stratifiée et nettoyage du dataset Lichess.")
     parser.add_argument("--output", default=str(DATASET_PATH), help="Chemin du fichier .parquet final")
     parser.add_argument("--skip-clean", action="store_true", help="Ne pas filtrer les comptes bannis via l'API Lichess")
+    parser.add_argument(
+        "--extra-urls",
+        nargs="+",
+        default=None,
+        help="Archives Lichess supplémentaires à ajouter après LICHESS_URLS",
+    )
+    parser.add_argument(
+        "--overcollect-ratio",
+        type=float,
+        default=0.12,
+        help="Marge de surcollecte avant filtrage ToS/BOT (défaut : 0.12)",
+    )
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=250,
+        help="Fréquence de sauvegarde du checkpoint en profils acceptés (défaut : 250)",
+    )
+    parser.add_argument(
+        "--finalize",
+        action="store_true",
+        help="Finaliser et nettoyer le dataset même si tous les quotas ne sont pas remplis",
+    )
     args = parser.parse_args()
+
+    urls = list(LICHESS_URLS) + [u for u in (args.extra_urls or []) if u not in LICHESS_URLS]
 
     df = collect_dataset(
         dataset_path=args.output,
+        lichess_urls=urls,
         clean_banned=not args.skip_clean,
+        overcollect_ratio=args.overcollect_ratio,
+        checkpoint_every=args.checkpoint_every,
+        finalize=args.finalize,
     )
-    n_games_profile = int(df["n_games"].median())
-    print(
-        f"Profils agrégés : {len(df)} ({len(df) * n_games_profile} parties joueur) | "
-        f"Joueurs uniques : {df['player_name'].nunique()}"
-    )
+    if df is not None and not df.empty:
+        n_games_profile = int(df["n_games"].median())
+        print(
+            f"Profils agrégés : {len(df)} ({len(df) * n_games_profile} parties joueur) | "
+            f"Joueurs uniques : {df['player_name'].nunique()}"
+        )
