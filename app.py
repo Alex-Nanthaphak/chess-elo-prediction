@@ -120,7 +120,7 @@ feature_cols = list(pipeline.feature_names_in_)
 
 render_app_title(LOGO_PATH, "Prédiction du classement Elo aux échecs")
 st.markdown(
-    "Modèle d'ensemble (XGBoost + LightGBM + CatBoost) entraîné sur 120 000 parties, couplé au moteur Stockfish pour évaluer chaque coup.   \n"
+    "Modèle d'ensemble (XGBoost + LightGBM + CatBoost) entraîné sur 600 000 parties, couplé au moteur Stockfish pour évaluer chaque coup.   \n"
     "Compatible Lichess, Chess.com et toute partie en ligne ou sur échiquier au format PGN (résultats en équivalent Elo Lichess)."
 )
 st.caption("Pour une prédiction optimale, fournissez plusieurs parties d'un même joueur dans la même cadence.")
