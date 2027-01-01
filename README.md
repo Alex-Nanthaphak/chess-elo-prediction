@@ -20,7 +20,7 @@ Seules les parties satisfaisant les critères suivants sont conservées :
 - joueurs au classement Elo défini (hors classements provisoires des nouveaux comptes), avec un écart maximal de 300 points entre eux ;
 - exclusion des parties interrompues pour triche, des comptes suspendus et des BOTS.
 
-La performance d'un joueur pouvant varier d'une partie à l'autre, les observations sont regroupées par profil (joueur, cadence) afin d'obtenir une meilleure représentation de son niveau. Chaque profil regroupe exactement **15 parties** d'un même joueur pour une cadence donnée. Le jeu de données final comprend ainsi **40 000 profils** (soit **600 000 parties**), répartis par cadence comme suit :
+La performance d'un joueur pouvant varier d'une partie à l'autre, les observations sont regroupées par profil (joueur, cadence) afin d'obtenir une meilleure représentation de son niveau. Chaque profil regroupe exactement **15 parties** d'un même joueur pour une cadence donnée. Le jeu de données final comprend ainsi **40 000 profils** (soit **600 000 parties**, collectés en **8 h 30**), répartis par cadence comme suit :
 
 | Cadence | Profils collectés | Parties par profil | Total de parties |
 | :--- | :---: | :---: | :---: |
@@ -62,10 +62,29 @@ Les variables construites sont réparties en quatre familles :
 
 Le pipeline intègre directement l'encodage catégoriel (*One-Hot Encoding* pour la cadence, *Target Encoding* groupé par joueur pour le code ECO) ainsi que l'imputation des valeurs manquantes (dues notamment à l'absence de phase finale) par la médiane (numériques) ou le mode (catégorielles).
 
+<details>
+<summary><strong>Voir les graphiques : ACPL moyen et répartition des issues selon le classement Elo</strong></summary>
+
+<br>
+
+<img src="assets/acpl_by_elo.png" width="680" alt="ACPL moyen selon le classement Elo par cadence"/>
+
+Dans les quatre cadences, l'Elo décroît nettement à mesure que l'ACPL augmente, mais la dispersion autour de la droite varie fortement selon le format. Elle est très large en Bullet (la pression liée au temps brouille la relation entre qualité des coups et classement) et se resserre progressivement en Blitz, en Rapide puis en Classique. 
+
+Cela explique directement la hiérarchie des MAE par cadence confirmée en section 4.
+
+<br>
+
+<img src="assets/termination_by_elo.png" width="680" alt="Répartition des modes de fin de partie selon le classement Elo"/>
+
+Plus le niveau augmente, plus la part d'échecs et mats diminue (de ~38 % sous 1000 Elo à ~20 % à partir de 2000 Elo) au profit des abandons (de ~28 % à ~50 %), les joueurs expérimentés reconnaissant plus tôt les positions perdantes. Les nulles progressent aussi légèrement (de ~2 % à ~5 %). La remontée des défaites au temps en 2200+ (~30 %) s'explique principalement par la surreprésentation du Bullet dans cette tranche.
+
+</details>
+
 ## 3. Modélisation
 
-- **Découpage et validation croisée par joueur :** un joueur pouvant cumuler plusieurs profils (un par cadence), les données sont divisées en ensembles d'entraînement (80 %) et de test (20 %) via `StratifiedGroupKFold` (stratifié par couple *cadence × tranche d'Elo*). Les modèles sont ensuite évalués par validation croisée `StratifiedGroupKFold` à 5 plis, garantissant qu'un même joueur n'apparaît jamais simultanément en entraînement, en validation ou en test.
-- **Comparaison des modèles :** six approches sont comparées sur des plis identiques au sein d'un même pipeline scikit-learn : une baseline (moyenne non pondérée, complétée d'une baseline pondérée en suivi), une régression linéaire (Ridge), trois modèles de gradient boosting (XGBoost, LightGBM et CatBoost) et un modèle d'ensemble (XGBoost + LightGBM + CatBoost). Les performances principales sont mesurées par la **MAE** (en points Elo), complétée par la RMSE et le R² (avec suivi parallèle des métriques pondérées).
+- **Découpage et validation croisée par joueur :** un joueur pouvant cumuler plusieurs profils (un par cadence), les données sont divisées en ensembles d'entraînement (80 %) et de test (20 %) via `StratifiedGroupKFold` (stratifié par couple cadence x tranche d'Elo). Les modèles sont ensuite évalués par validation croisée `StratifiedGroupKFold` à 5 plis, garantissant qu'un même joueur n'apparaît jamais simultanément en entraînement, en validation ou en test.
+- **Comparaison des modèles :** six approches sont comparées sur des plis identiques au sein d'un même pipeline scikit-learn : une baseline (moyenne), une régression linéaire (Ridge), trois modèles de gradient boosting (XGBoost, LightGBM et CatBoost) et un modèle d'ensemble (XGBoost + LightGBM + CatBoost). Les performances principales sont mesurées par la **MAE** (en points Elo), complétée par la RMSE et le R².
 - **Optimisation des hyperparamètres et ensemble :** **CatBoost**, **XGBoost** et **LightGBM** sont chacun optimisés par recherche bayésienne avec **Optuna** (algorithme TPE, 100 essais par modèle). Les meilleurs hyperparamètres des trois modèles sont ensuite combinés au sein d'un `VotingRegressor` à poids égaux (1/3 chacun), évalué sur le jeu de test puis ré-entraîné sur l'ensemble des 40 000 profils pour la sauvegarde finale.
 - **Suivi avec MLflow :** l'ensemble des expérimentations (modèles du benchmark, essais imbriqués Optuna, pipeline final et rapports d'erreur par cadence et tranche d'Elo) est centralisé pour faciliter la comparaison et le suivi des versions.
 - **Explicabilité :** l'outil **SHAP** (`TreeExplainer`) quantifie l'impact de chaque variable sur l'Elo prédit, permettant d'interpréter les facteurs clés à l'échelle de chaque profil.
@@ -101,6 +120,10 @@ Les modèles optimisés sont entraînés sur les 80 % d'entraînement (32 000 pr
 
 Le modèle d'ensemble réduit la MAE de **62.9 %** par rapport à la baseline et explique **83.7 %** de la variance du classement Elo. La MAE obtenue sur le jeu de test (152.4 Elo) reste cohérente avec celle de la validation croisée (153.1 Elo), ce qui montre une bonne capacité de généralisation.
 
+<img src="assets/pred_vs_real.png" width="520" alt="Elo prédit vs Elo réel"/>
+
+Le nuage suit bien la droite diagonale de prédiction parfaite sur l'ensemble du spectre (400 à 3200 Elo). On observe seulement une légère compression aux extrêmes (tendance à surestimer légèrement sous 600 Elo et à sous-estimer au-delà de 2700 Elo) causée par le faible nombre d'observations.
+
 ---
 
 ### Analyse des erreurs par cadence et par tranche d'Elo
@@ -129,7 +152,19 @@ La MAE diminue à mesure que la cadence s'allonge, passant de 174.5 Elo en Bulle
 | 2000 – 2200 | 1 000 | 148.7 |
 | 2200+ | 1 000 | 160.2 |
 
-La meilleure précision est obtenue sur la tranche inférieure à 1000 Elo. Les erreurs les plus élevées concernent la tranche supérieure à 2200 Elo, qui regroupe de forts joueurs dont les écarts reposent sur des nuances positionnelles et stratégiques plus difficiles à discriminer via des statistiques agrégées.
+Grâce à la stratification par tranche d'Elo, la MAE reste homogène sur l'ensemble des niveaux, entre 139.8 et 160.2 Elo. Les erreurs les plus élevées concernent la tranche supérieure à 2200 Elo, qui regroupe de forts joueurs dont les écarts reposent sur des nuances positionnelles et stratégiques plus difficiles à discriminer via des statistiques agrégées.
+
+### Interprétabilité (SHAP)
+
+<img src="assets/shap_summary.png" width="680" alt="Impact global SHAP"/>
+
+L'Elo prédit est principalement tiré vers le haut par :
+
+- des ouvertures rapides et précises (**Temps moyen en ouverture** et **ACPL en ouverture** faibles) ;
+- un rythme global rapide (**Temps moyen par coup** faible), tout en variant son temps de réflexion sur les coups critiques (**Variabilité du temps par coup** élevée) ;
+- une précision régulière (**Variabilité de la précision** faible) et le fait d'abandonner les positions perdues (**Fins par abandon** élevé, **Fins au temps** faible).
+
+> L'analyse exploratoire complète, l'analyse détaillée des erreurs et l'explicabilité locale sont disponibles dans le [notebook dédié](notebooks/eda_evaluation_shap.ipynb).
 
 ## 5. Architecture et interface
 
@@ -182,8 +217,9 @@ Les résultats sont organisés en quatre onglets :
 chess-elo-prediction/
 ├── .streamlit/             # Configuration Streamlit
 ├── assets/                 # CSS, logo, sons et PGN d'exemple
-├── models/                 # Pipelines entraînés (.joblib) : XGBoost, LightGBM, CatBoost, Voting
-├── notebooks/              # Analyse exploratoire et graphiques
+├── data/                   # Jeu de données (.parquet)
+├── models/                 # Pipelines entraînés (.joblib) : XGBoost, LightGBM, CatBoost, Ensemble
+├── notebooks/              # Analyse exploratoire, évaluation et explicabilité
 ├── src/
 │   ├── chess_board/        # Composant échiquier interactif (jeu & analyse JS/CSS)
 │   ├── api.py              # API REST d'inférence (FastAPI)
@@ -237,18 +273,18 @@ streamlit run app.py
 ### Entraînement, suivi MLflow et prédiction
 
 ```bash
-# 1. Collecte stratifiée des données et filtrage (création du dataset .parquet)
+# 1. Collecte stratifiée des données et filtrage (~8 h 30)
 python -m src.data_loader
 
-# 2. Optimisation Optuna de chaque modèle
+# 2. Optimisation Optuna (~1h par modèle)
 python -m src.train --model-type catboost --n-trials 100 --model models/catboost_600_000_model.joblib
 python -m src.train --model-type xgboost --n-trials 100 --model models/xgboost_600_000_model.joblib
 python -m src.train --model-type lightgbm --n-trials 100 --model models/lightgbm_600_000_model.joblib
 
-# 3. Combinaison en ensemble VotingRegressor
+# 3. Combinaison en modèle d'ensemble
 python -m src.train --model-type ensemble \
   --ensemble-models models/catboost_600_000_model.joblib models/lightgbm_600_000_model.joblib models/xgboost_600_000_model.joblib \
-  --model models/voting_600_000_model.joblib
+  --model models/ensemble_600_000_model.joblib
 
 # Interface de suivi MLflow (http://127.0.0.1:5000)
 mlflow ui --port 5000
